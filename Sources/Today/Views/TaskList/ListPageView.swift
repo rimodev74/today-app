@@ -42,6 +42,7 @@ struct ListPageView: View {
   @Query private var allLists: [TodoList]
   // Idem pour la saisie rapide `#projet`, qui rattache la tâche au projet sans liste.
   @Query private var allProjects: [Project]
+  @Query private var allAreas: [Area]
   // Un brouillon de saisie par bloc (clé = `TaskBlock.id`) : chaque champ « Nouvelle tâche » garde
   // son texte indépendamment des autres.
   @State private var drafts: [String: String] = [:]
@@ -128,8 +129,10 @@ struct ListPageView: View {
     // garde.
     // Une seule lecture des identifiants et des projets pour toutes les rangées (cf.
     // `MoveTargetIndex`) ; la liste affichée s'écarte à part.
-    let moveTargets = MoveTargetIndex(allLists.filter { !$0.isArchived })
-      .excluding(list.persistentModelID)
+    let moveTargets = MoveTargetIndex(
+      projects: allProjects, areas: allAreas, lists: allLists.filter { !$0.isArchived }
+    )
+    .excluding(list.persistentModelID)
     // UNE traversée de `list.tasks` par rendu, distribuée ensuite. Il y en avait cinq — les blocs
     // du `ForEach`, ceux du socle (`taskPageBase`), les archivées, l'anneau
     // de l'en-tête —, et cette relation est le poste le plus cher de la page : chaque lecture

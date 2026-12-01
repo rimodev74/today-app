@@ -929,6 +929,20 @@ struct TaskRow: View {
   }
 
   /// Menu partagé par le ••• et le clic droit.
+  /// Un sous-menu par projet. « Sans liste » en tête, même pour un projet qui n'a aucune liste : la
+  /// tâche reste dans « Tâches », rattachée au projet (cf. `TaskItem.inboxProject`).
+  private func projectMenus(_ projects: [MoveTargets.ProjectGroup]) -> some View {
+    ForEach(projects) { group in
+      Menu(group.title) {
+        Button("Sans liste") { onMove(.project(group.project)) }
+        if !group.lists.isEmpty { Divider() }
+        ForEach(group.lists) { target in
+          Button(target.title) { onMove(.list(target)) }
+        }
+      }
+    }
+  }
+
   @ViewBuilder
   private var taskMenu: some View {
     // Les deux mêmes raccourcis qu'en tête de `WhenPicker`, mêmes symboles : c'est le même geste,
@@ -953,24 +967,21 @@ struct TaskRow: View {
       if moveTargets.isEmpty {
         Text("Aucune autre liste")
       } else {
-        // Un projet est ce qu'on cherche d'abord en rangeant une tâche : cf. `MoveTargets.byProject`.
-        ForEach(moveTargets.byProject, id: \.project) { group in
-          // « Sans liste » en tête : la tâche reste dans « Tâches », rattachée au projet (cf.
-          // `TaskItem.inboxProject`). Les listes du projet suivent.
-          if let project = group.project {
-            Menu(project) {
-              if let model = group.model {
-                Button("Sans liste") { onMove(.project(model)) }
-                if !group.lists.isEmpty { Divider() }
-              }
-              ForEach(group.lists) { target in
-                Button(target.title) { onMove(.list(target)) }
-              }
-            }
+        // Un projet est ce qu'on cherche d'abord en rangeant une tâche : les projets, rangés comme
+        // dans la sidebar (cf. `MoveTargets.areas`) — la zone nomme sa section, sans quoi deux
+        // projets homonymes seraient indiscernables. Les listes libres en dernier.
+        ForEach(moveTargets.areas) { area in
+          if let title = area.title {
+            Section(title) { projectMenus(area.projects) }
           } else {
-            ForEach(group.lists) { target in
-              Button(target.title) { onMove(.list(target)) }
-            }
+            projectMenus(area.projects)
+          }
+        }
+        let loose = moveTargets.looseLists
+        if !loose.isEmpty {
+          Divider()
+          ForEach(loose) { target in
+            Button(target.title) { onMove(.list(target)) }
           }
         }
       }

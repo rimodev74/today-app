@@ -28,6 +28,9 @@ struct AllTasksPageView: View {
   /// n'importe où — c'est même le geste principal de cette page. Les archivées sont écartées par la
   /// requête, pas par rangée (cf. `TodoList.archivedAt`).
   @Query(filter: #Predicate<TodoList> { $0.archivedAt == nil }) private var activeLists: [TodoList]
+  // Les destinations du « Déplacer vers… » partent des projets, rangés comme la sidebar.
+  @Query private var moveProjects: [Project]
+  @Query private var moveAreas: [Area]
   @Query(filter: #Predicate<TodoList> { $0.isInbox }) private var inboxLists: [TodoList]
 
   /// Brouillon du champ de création : une tâche notée ici n'a ni projet ni date, c'est la
@@ -52,7 +55,7 @@ struct AllTasksPageView: View {
     // toute la base — plusieurs fois par image.
     let page = AllTasksPage.build(tasks: allTasks, retention: retention, now: tick)
     // Les cibles du « Déplacer vers… », lues UNE fois pour toutes les rangées (cf. `MoveTargetIndex`).
-    let moveIndex = MoveTargetIndex(activeLists)
+    let moveIndex = MoveTargetIndex(projects: moveProjects, areas: moveAreas, lists: activeLists)
     // Largeur EXPLICITE et pas `maxWidth: .infinity`, sans quoi le titre d'une tâche en édition
     // disparaît. Le pourquoi est dans `PIEGES.md` § Layout, avec la mesure.
     return GeometryReader { geo in
