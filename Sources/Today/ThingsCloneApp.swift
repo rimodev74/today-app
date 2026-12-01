@@ -348,6 +348,9 @@ enum DockIcon {
   static func apply(hidden: Bool = isHidden) {
     NSApplication.shared.setActivationPolicy(hidden ? .accessory : .regular)
     // Changer de politique désactive l'app : la fenêtre en cours (les Réglages) passait derrière.
+    // Ceci la ramène depuis les Réglages, PAS au lancement : appelée depuis `TodayApp.init`, l'app
+    // perd le premier plan ~30 ms APRÈS, et cette activation-ci n'y peut rien. C'est le montage de
+    // la fenêtre principale qui la rejoue (`WindowConfigurator`).
     NSApplication.shared.activate(ignoringOtherApps: true)
   }
 }
