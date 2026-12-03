@@ -48,6 +48,9 @@ struct ProjectPageView: View {
   @State private var focus = TaskFocus()
   /// Cibles du « Déplacer vers… » des tâches rattachées — les listes en cours, comme sur « Tâches ».
   @Query(filter: #Predicate<TodoList> { $0.archivedAt == nil }) private var activeLists: [TodoList]
+  // Les destinations du « Déplacer vers… » partent des projets, rangés comme la sidebar.
+  @Query private var moveProjects: [Project]
+  @Query private var moveAreas: [Area]
   /// Même règle de sortie des cochées que « Tâches » : c'est la même tâche, affichée à deux endroits.
   @AppStorage(CompletedTaskRetention.storageKey) private var retentionRaw = CompletedTaskRetention
     .untilNextDay.rawValue
@@ -70,7 +73,7 @@ struct ProjectPageView: View {
     // (deux relations SwiftData) par carte et par rendu.
     let tint = project.color?.color
     let attached = AllTasksPage.attached(to: project, retention: retention, now: tick)
-    let moveIndex = MoveTargetIndex(activeLists)
+    let moveIndex = MoveTargetIndex(projects: moveProjects, areas: moveAreas, lists: activeLists)
 
     return GeometryReader { geo in
       ScrollView {

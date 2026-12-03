@@ -347,10 +347,34 @@ mesurés : le calque d'un contenu SwiftUI est RETOURNÉ (`contentsAreFlipped()`)
 l'envers sans retourner le contexte ; et l'icône de la barre des menus est une fenêtre visible pour
 AppKit — ne figer que les fenêtres qui peuvent devenir clés.
 
-### Le journal système ne remonte rien de ce process
+### Icône du Dock masquée : la fenêtre s'ouvrait DERRIÈRE l'app d'avant
 
-`log show --predicate 'process == "Today"'` rend 0 ligne, y compris pour un `NSLog` que le binaire
-exécute vraiment. Tracer un geste passe par un fichier plat — l'app n'a aucun entitlement de
+« Après une mise à jour, Today se ferme et ne se rouvre pas. » Faux : Sparkle la relançait. Le
+journal du 1ᵉʳ décembre 2026 le dit à la milliseconde — `Updater` envoie le `quit` (16:09:08.636),
+relance par LaunchServices (`.714`), le nouveau process passe au premier plan (`SETFRONT`, `.913`)…
+et le RE-PERD 34 ms plus tard au profit de l'app d'avant. Puis rien jusqu'à ce que l'utilisateur la
+rappelle par Raycast, 21 s après.
+
+Ces 34 ms sont `DockIcon.apply()` dans `TodayApp.init` : passer en `.accessory` désactive l'app, de
+façon ASYNCHRONE. L'`activate(ignoringOtherApps:)` qui suit arrive avant la perte et ne sert à rien ;
+le différer d'un tour de boucle non plus (mesuré). La fenêtre s'ouvre donc derrière, et une app
+`.accessory` n'a ni Dock ni ⌘⇥ : rien ne la montre. Ça vaut pour TOUT lancement, Raycast ou Finder
+compris — la mise à jour n'est que le seul moment où l'on attend la fenêtre sans l'avoir demandée.
+Mesuré sur TodayDev : masquée, 4 lancements sur 4 derrière ; visible, au premier plan.
+
+L'activation qui tient est celle qui arrive APRÈS la perte : au montage de la fenêtre principale
+(`WindowConfigurator`), 4 sur 4 au premier plan. Rejeté : `LSUIElement` dans l'`Info.plist` avec
+passage en `.regular` pour ceux qui gardent l'icône — le chemin par défaut paierait pour le rare.
+
+Pour relire un tel lancement : `log show` sur `launchservicesd` et `eventMessage CONTAINS
+"SETFRONT"` donne, pour chaque passage au premier plan, le pid gagnant et le perdant.
+
+### Le journal système ne remonte rien de ce que l'app écrit
+
+`log show --predicate 'process == "Today"'` ne rend pas un `NSLog` que le binaire exécute vraiment.
+Il rend en revanche ce que les frameworks d'Apple écrivent pour ce process (AppKit, LaunchServices,
+XPC — y compris `--info --debug` sur les dernières minutes) : c'est ce qui a démontré la relance
+ci-dessus. Tracer un geste de l'app passe par un fichier plat — l'app n'a aucun entitlement de
 sandbox, `/tmp` lui est ouvert. Pour un `print`, poser `setvbuf(stdout, nil, _IONBF, 0)` : sinon la
 sortie reste dans le tampon et on croit que rien ne s'exécute.
 

@@ -638,7 +638,7 @@ struct TaskRow: View {
     }
   }
 
-  /// La provenance de la tâche, en pastille : un point de la couleur du projet, puis son nom.
+  /// La provenance de la tâche, en pastille teintée à la couleur du projet, avec son nom.
   ///
   /// Teintée plutôt que grise parce que c'est ce que la couleur sert déjà à dire ailleurs — c'est
   /// la même que l'icône du projet dans la sidebar et que ses anneaux de progression. Une page qui
@@ -651,19 +651,15 @@ struct TaskRow: View {
     // Toutes dynamiques (`PaletteColor` passe par les `systemXxx`, `.primary`/`.secondary` sont
     // hiérarchiques) : rien à doubler pour le mode sombre.
     let tint = tag.color?.color
-    return HStack(spacing: 4) {
-      Circle()
-        .fill(tint ?? Color.secondary)
-        .frame(width: 5, height: 5)
-      Text(tag.title)
-        .font(.app(11, weight: .medium))
-        .lineLimit(1)
-    }
-    .foregroundStyle(tint ?? Color.secondary)
-    .padding(.horizontal, 6)
-    .padding(.vertical, 2)
-    .background(tint?.opacity(0.12) ?? Color.primary.opacity(0.06), in: Capsule())
-    .fixedSize()
+    // Pas de point devant le nom : la capsule teintée dit déjà la couleur, le point la répétait.
+    return Text(tag.title)
+      .font(.app(11, weight: .medium))
+      .lineLimit(1)
+      .foregroundStyle(tint ?? Color.secondary)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(tint?.opacity(0.12) ?? Color.primary.opacity(0.06), in: Capsule())
+      .fixedSize()
   }
 
   private var dateControl: some View {
@@ -967,6 +963,20 @@ struct TaskRow: View {
   }
 
   /// Menu partagé par le ••• et le clic droit.
+  /// Un sous-menu par projet. « Sans liste » en tête, même pour un projet qui n'a aucune liste : la
+  /// tâche reste dans « Tâches », rattachée au projet (cf. `TaskItem.inboxProject`).
+  private func projectMenus(_ projects: [MoveTargets.ProjectGroup]) -> some View {
+    ForEach(projects) { group in
+      Menu(group.title) {
+        Button("Sans liste") { onMove(.project(group.project)) }
+        if !group.lists.isEmpty { Divider() }
+        ForEach(group.lists) { target in
+          Button(target.title) { onMove(.list(target)) }
+        }
+      }
+    }
+  }
+
   @ViewBuilder
   private var taskMenu: some View {
     // Les deux mêmes raccourcis qu'en tête de `WhenPicker`, mêmes symboles : c'est le même geste,
@@ -991,24 +1001,21 @@ struct TaskRow: View {
       if moveTargets.isEmpty {
         Text("Aucune autre liste")
       } else {
-        // Un projet est ce qu'on cherche d'abord en rangeant une tâche : cf. `MoveTargets.byProject`.
-        ForEach(moveTargets.byProject, id: \.project) { group in
-          // « Sans liste » en tête : la tâche reste dans « Tâches », rattachée au projet (cf.
-          // `TaskItem.inboxProject`). Les listes du projet suivent.
-          if let project = group.project {
-            Menu(project) {
-              if let model = group.model {
-                Button("Sans liste") { onMove(.project(model)) }
-                if !group.lists.isEmpty { Divider() }
-              }
-              ForEach(group.lists) { target in
-                Button(target.title) { onMove(.list(target)) }
-              }
-            }
+        // Un projet est ce qu'on cherche d'abord en rangeant une tâche : les projets, rangés comme
+        // dans la sidebar (cf. `MoveTargets.areas`) — la zone nomme sa section, sans quoi deux
+        // projets homonymes seraient indiscernables. Les listes libres en dernier.
+        ForEach(moveTargets.areas) { area in
+          if let title = area.title {
+            Section(title) { projectMenus(area.projects) }
           } else {
-            ForEach(group.lists) { target in
-              Button(target.title) { onMove(.list(target)) }
-            }
+            projectMenus(area.projects)
+          }
+        }
+        let loose = moveTargets.looseLists
+        if !loose.isEmpty {
+          Divider()
+          ForEach(loose) { target in
+            Button(target.title) { onMove(.list(target)) }
           }
         }
       }

@@ -12,7 +12,7 @@ final class TaskDestinationTests: XCTestCase {
   private var list: TodoList!
 
   override func setUpWithError() throws {
-    let schema = Schema([Project.self, TodoList.self, TaskItem.self, Subtask.self])
+    let schema = Schema([Area.self, Project.self, TodoList.self, TaskItem.self, Subtask.self])
     let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
     context = ModelContext(try ModelContainer(for: schema, configurations: config))
     inbox = TodoList(title: "Tâches")
@@ -83,11 +83,12 @@ final class TaskDestinationTests: XCTestCase {
   /// Le cas même qui sort une tâche utile de sa liste : sa liste est la SEULE du projet, et le
   /// projet doit rester proposé (« Sans liste »).
   func testAProjectWhoseOnlyListIsTheTasksOwnStaysATarget() {
-    let targets = MoveTargetIndex([inbox, list]).excluding(list.persistentModelID)
-    let group = targets.byProject.first { $0.project == "Zen Sauna" }
+    let targets = MoveTargetIndex(projects: [project], areas: [], lists: [inbox, list])
+      .excluding(list.persistentModelID)
+    let group = targets.areas.flatMap(\.projects).first { $0.title == "Zen Sauna" }
 
     XCTAssertNotNil(group)
-    XCTAssertTrue(group?.model === project)
+    XCTAssertTrue(group?.project === project)
     XCTAssertEqual(group?.lists.count, 0)
   }
 

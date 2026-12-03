@@ -35,6 +35,9 @@ struct TodayPageView: View {
   /// destinations possibles (les tâches affichées viennent déjà d'un peu partout). Les archivées
   /// sont écartées par la requête, pas par rangée (cf. `TodoList.archivedAt`).
   @Query(filter: #Predicate<TodoList> { $0.archivedAt == nil }) private var activeLists: [TodoList]
+  // Les destinations du « Déplacer vers… » partent des projets, rangés comme la sidebar.
+  @Query private var moveProjects: [Project]
+  @Query private var moveAreas: [Area]
   // Ce que la page appelle « aujourd'hui » ne doit pas être figé à l'ouverture : `startOfToday`
   // en dépend (la date posée à une tâche créée ici), et le rafraîchissement EventKit aussi. Une
   // page laissée ouverte à travers minuit daterait d'hier : `.NSCalendarDayChanged` (cf. `body`)
@@ -96,7 +99,7 @@ struct TodayPageView: View {
     // rendu et ce qui est calculé n'ont pas les mêmes contraintes.
     let rows = page.tasks
     // Les cibles du « Déplacer vers… », lues UNE fois pour toutes les rangées (cf. `MoveTargetIndex`).
-    let moveIndex = MoveTargetIndex(activeLists)
+    let moveIndex = MoveTargetIndex(projects: moveProjects, areas: moveAreas, lists: activeLists)
     // Champ de création : journée vide seulement — ou focalisé, pour ne pas se dérober en pleine
     // saisie enchaînée. Cf. `ListPageView.showsNewTaskField`. Lu aussi par le ⊕ de la barre du bas,
     // qui ne peut donc pas viser un champ absent.
