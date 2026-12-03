@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Le bloc de résultats de la capsule : un pan de plus dans sa pile de verre, du même gabarit que
-/// la fournée (cf. `QuickEntryPanel`).
+/// la fournée (cf. `QuickEntryView`).
 ///
 /// Elle n'affiche que ce qu'on lui donne — aucune lecture de `@Model` ici, tout a été lu en une
 /// passe dans `QuickPalette.Row`. Et elle ne décide de rien : c'est la ligne qui porte son action.

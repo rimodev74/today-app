@@ -889,7 +889,7 @@ struct TaskRow: View {
   /// C'est le seul chemin du survol qui ENTRE en édition : une sous-tâche se tape, il faut donc le
   /// champ — contrairement à une date, qui se choisit dans un panneau.
   ///
-  /// Même glyphe et même infobulle que le bouton de la capsule (`QuickEntryPanel.subtaskButton`) :
+  /// Même glyphe et même infobulle que le bouton de la capsule (`QuickEntryView.subtaskButton`) :
   /// c'est le même geste, il ne peut pas se présenter autrement d'un endroit à l'autre.
   private var subtaskHint: some View {
     Button {

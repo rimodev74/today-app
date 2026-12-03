@@ -161,7 +161,7 @@ private struct HUDView: View {
 }
 
 extension View {
-  /// Le même fond que les blocs de la capsule (cf. `QuickEntryPanel.pane`) : verre natif là où il
+  /// Le même fond que les blocs de la capsule (cf. `QuickEntryView.pane`) : verre natif là où il
   /// existe, `.regularMaterial` ailleurs. Rien de figé en dur, donc rien à rejouer en mode sombre.
   ///
   /// Un aplat presque opaque SOUS le verre, contrairement à la capsule qui se contente d'un `tint`.

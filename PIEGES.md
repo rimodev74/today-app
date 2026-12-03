@@ -818,7 +818,8 @@ ce qu'on ajoute à une page ou à `TaskRow` tombe dans le chemin de l'image, et 
 sans que rien de « la liste des cinq » n'ait été violé.
 
 La cure est la même des deux côtés de l'app, avec deux types observés (`TaskPageReorder` pour le
-moteur partagé, `ListDragMotion` pour celui de la page d'une liste) : **la page ÉCRIT depuis le
+moteur partagé, `ListDragMotion` pour celui de la page d'une liste — fondu dans le premier le
+3 décembre 2026) : **la page ÉCRIT depuis le
 geste, elle ne LIT jamais depuis son `body`.** Seuls deux modificateurs lisent — celui qui décale
 une rangée, celui qui dessine le trou — et dans un `ViewModifier`, `content` est un jeton opaque :
 `TaskRow.body` n'est pas rejoué. Un cache par numéro de révision garde une seule mise en page par

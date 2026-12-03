@@ -1,7 +1,7 @@
 # Today
 
 Clone natif macOS de Things (Cultured Code). SwiftPM (pas de `.xcodeproj`), SwiftUI + SwiftData,
-~12 400 lignes dans `Sources/Today/` (+ ~2 670 de tests). Le produit s'appelle **Today** ;
+~28 000 lignes dans `Sources/Today/` (+ ~9 000 de tests). Le produit s'appelle **Today** ;
 « ThingsClone » ne survit que dans le nom de `ThingsCloneApp.swift`.
 
 - Scope, décisions produit et découpage : `ROADMAP.md`.
@@ -38,8 +38,9 @@ en-tête AVANT d'écrire.
 | `Models/Reorder.swift`                                   | l'arithmétique du glissement : repli, écartement, trou, ordre obtenu         |
 | `Models/TaskFocus.swift`                                 | quelle ligne est sélectionnée, laquelle est en édition                       |
 | `Models/TaskPageRows.swift` (`TaskPageBlock`)            | ce qu'une page affiche : des pans de lignes, visibles ou repliés             |
-| `Models/TaskPageReorder.swift`                           | l'état d'un glissement : cadres, séquence figée, décalages, ordre obtenu     |
-| `Models/ListDragMotion.swift`                            | ce qu'un glissement de LISTE change par image, hors du corps de la page      |
+| `Models/TaskPageReorder.swift`                           | l'état d'un glissement — des CINQ pages, blocs d'en-tête et champs compris   |
+| `Models/TaskCompletion.swift`                            | LA coche : bascule, rang, envoi vers Rappels, enregistrement — 7 sites       |
+| `Models/ModelContext+Edits.swift` (`saveWhenSettled`)    | la politique d'enregistrement : un geste écrit quand il est retombé          |
 | `Models/SidebarDragMotion.swift`                         | ce qu'un glissement de la SIDEBAR change par image, hors de son corps        |
 | `Models/SidebarDrop.swift`                               | lâcher une tâche sur la barre latérale + `TaskItem.move(to:)`                |
 | `Models/TodayPage.swift`, `AllTasksPage`, `UpcomingPage`, `ArchivePage` | ce que chaque page intelligente présente                       |
@@ -58,8 +59,8 @@ Les CINQ pages (`ListPageView`, `TodayPageView`, `AllTasksPageView`, `UpcomingPa
 `ArchivePageView`) passent par le même socle. Une sixième s'y branche sans une ligne de plus :
 
 1. un `@State TaskFocus` pour la sélection, et `.rowPressGesture` sur chaque ligne — un geste UNIQUE
-   qui sélectionne, renomme et glisse (`ListPageView` a le sien, plus riche : il emmène aussi les
-   blocs d'en-tête). Surtout pas deux gestes séparés : dès qu'une vue porte un tap double, AppKit
+   qui sélectionne, renomme et glisse (les cinq pages, blocs d'en-tête compris : il n'y a plus
+   qu'un moteur — `taskRowDragLayer(_:key:style:airborne:lifts:)`). Surtout pas deux gestes séparés : dès qu'une vue porte un tap double, AppKit
    retient le tap simple le temps de la fenêtre de double-clic ;
 2. `.measureTaskRow(task)` sur chaque ligne — sans ça la page reste aveugle : le clic dans le vide ne
    peut pas savoir qu'il est dans le vide, et rien ne peut se glisser ;
@@ -70,7 +71,8 @@ Les CINQ pages (`ListPageView`, `TodayPageView`, `AllTasksPageView`, `UpcomingPa
    relâchement.
 
 Ce qui reste à la page, et à elle seule, c'est ce qu'elle ÉCRIT au relâchement — un rang sur
-« Aujourd'hui », un rang plus un rattachement sur « Tâches » (`AllTasksPage.applyDrop`). C'est la
+« Aujourd'hui », un rang plus un rattachement sur « Tâches » (`TaskItem.file(to:in:)` dans `dropTaskDrag`), un
+rang sur une liste (`TodoList.renumber`), son bloc d'en-tête compris. C'est la
 frontière posée en tête de `Reorder.swift` : l'arithmétique est commune, la règle métier ne l'est pas.
 
 **Deux axes d'ordre, et ils ne se mélangent pas.** `TaskItem.sortIndex` est attribué PAR LISTE : sur
@@ -107,7 +109,7 @@ AVANT la première ligne de code — sinon on rachète un défaut déjà payé.
   réécrit 120 fois par seconde invalide un corps qui construit toutes ses rangées ; c'est la cause
   exacte du glisser saccadé, et **la raison pour laquelle il REVENAIT à chaque fonctionnalité** —
   tout ce qu'on ajoute à la page ou à `TaskRow` tombe sinon dans le chemin de l'image. La règle :
-  un état observé (`TaskPageReorder`, `ListDragMotion`), ÉCRIT par le geste, LU par les seuls
+  un état observé (`TaskPageReorder`, `SidebarDragMotion`), ÉCRIT par le geste, LU par les seuls
   modificateurs qui l'appliquent. Dans un `ViewModifier`, `content` est opaque : `TaskRow.body`
   n'est pas rejoué. Mesuré : 43,7 ms par image contre ~3. → `PIEGES.md` § Layout.
 - **Une propriété dérivée d'un état observé partagé se STOCKE, elle ne se calcule pas.** Calculée,
