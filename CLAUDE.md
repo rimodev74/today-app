@@ -48,6 +48,7 @@ en-tête AVANT d'écrire.
 | `Models/TodaySchema.swift` + `Tests/…/DeployedSchemaSnapshot.swift` | la forme des données, écrite deux fois et confrontée à chaque test |
 | `Services/StoreBackup.swift`                             | copie la base AVANT de l'ouvrir, quand la forme des modèles a changé         |
 | `TodayApp.openStore`                                     | l'unique façon d'ouvrir un store                                             |
+| `Models/EscapeRouter.swift`                              | Échap dans la fenêtre : un moniteur, un ordre (panneau, recherche, champ, édition) |
 | `Views/Theme.swift`                                      | le verre, la couleur de chaque page, les voiles et les surfaces de ligne      |
 
 Toutes existent parce que la même logique vivait en double dans des vues. Ce que chacune a remplacé,
@@ -230,6 +231,8 @@ Une demande qui exige l'un de ces points ne s'implémente pas en l'état :
 - lire la translation d'un glissement (ou ce qui en découle) depuis le corps d'une page ;
 - lire un compteur de `@Model` par rangée « juste pour cette fois » ;
 - présenter un popover depuis un item de menu ;
+- traiter Échap autrement que par `.escapeHandler` (bouton caché `.cancelAction`, `onExitCommand`,
+  moniteur à part) dans la fenêtre principale ;
 - poser un `.animation(value:)` sur une rangée dont la page pilote déjà l'état ;
 - appeler un service système en synchrone depuis une vue ;
 - rétablir l'inventaire par sections sur « Tâches » (et avec lui le glisser entre sections).

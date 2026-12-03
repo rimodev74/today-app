@@ -313,7 +313,6 @@ struct TaskRow: View {
     .onDisappear { panel = nil }
     // Sélection / édition / réordonnancement sont pilotés par le geste UNIQUE posé par la page
     // (cf. `dragGesture(for:)`), pour que la sélection réagisse au mouseDown sans voler le drag.
-    .onExitCommand(perform: onEndEditing)
     // Le champ titre existe déjà avant l'édition (même TextField) : le focus ne peut plus se
     // poser à son .onAppear. On le pose/retire au basculement d'état — sauf si l'édition a été
     // ouverte depuis l'icône « note » (`focusNotesOnAppear`), auquel cas le focus doit atterrir dans

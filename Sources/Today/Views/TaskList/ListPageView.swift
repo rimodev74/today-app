@@ -158,15 +158,14 @@ struct ListPageView: View {
       // Barre d'outils en bas de la fenêtre : nouvelle tâche, en-tête, recherche.
       .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
     }
-    // Échap ferme l'édition depuis N'IMPORTE OÙ dans la fenêtre. Un bouton .cancelAction agit
-    // au niveau fenêtre, sans dépendre du focus — contrairement à `.onExitCommand` sur la ligne,
-    // qui exige qu'un champ interne soit premier répondeur.
-    .background {
-      if focus.editing != nil {
-        Button("", action: dismissEditing)
-          .keyboardShortcut(.cancelAction)
-          .hidden()
-      }
+    // Toute fin d'édition applique la saisie rapide — Échap compris, que le socle referme pour
+    // les cinq pages (cf. `EscapeRouter`). Idempotent : Entrée l'a déjà appliquée.
+    .onChange(of: focus.editing) { previous, _ in
+      guard let previous,
+        let task = list.tasks.first(where: { $0.persistentModelID == previous }),
+        !task.isDeleted
+      else { return }
+      applyQuickEntry(to: task)
     }
     // ⌘⇧N, dans le menu *Fichier* comme ⌘N (cf. `MainMenuCommands`). Les en-têtes de section
     // n'existent que sur cette page : elle est la seule à publier l'action, l'item se grise

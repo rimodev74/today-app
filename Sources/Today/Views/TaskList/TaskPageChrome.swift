@@ -759,6 +759,12 @@ struct TaskPageBase: ViewModifier {
       // marchait, mais aucun menu ne disait que la touche existait, et une page sans création
       // avalait la frappe en silence au lieu de la GRISER. `nil` se lit maintenant à l'écran.
       .focusedSceneValue(\.newTask, newTask)
+      // Échap referme la carte d'édition depuis N'IMPORTE OÙ — plus seulement titre focalisé, et
+      // sur les cinq pages comme sur celle d'une liste. L'ordre face aux panneaux et à la
+      // recherche est celui d'`EscapeRouter`.
+      .escapeHandler(.editing, isActive: focus.editing != nil) {
+        withAnimation(taskFlow) { focus.dismiss() }
+      }
       // Une ligne qui apparaît ou disparaît SANS que ce soit nous qui l'ayons décidé. C'est le cas
       // de ⌘Z : l'annulation part du menu *Édition*, traverse la chaîne des répondeurs et arrive
       // dans SwiftData sans passer par une seule de nos méthodes — donc sans le `withAnimation`

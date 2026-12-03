@@ -177,7 +177,7 @@ struct HeaderRow: View {
     // Échap referme la palette : sans lui, l'ouvrir par erreur oblige à choisir une couleur pour
     // s'en sortir (« Par défaut » en est une). Les deux autres sorties sont le choix lui-même et un
     // second passage par ▸ *Couleur…*, qui bascule.
-    .onExitCommand { if pickingColor { closePalette() } }
+    .escapeHandler(.field, isActive: pickingColor, perform: closePalette)
   }
 
   /// Ouvrir et fermer passent par la MUTATION enveloppée, jamais par un `.animation(value:)` posé

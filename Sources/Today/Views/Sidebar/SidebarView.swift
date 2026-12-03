@@ -728,7 +728,7 @@ struct SidebarView: View {
           DispatchQueue.main.async { renameFocused = true }
         }
         .onSubmit { endRename() }
-        .onExitCommand { endRename() }
+        .escapeHandler(.field, isActive: true, perform: endRename)
         .onChange(of: renameFocused) { _, focused in
           if focused {
             // Tout le texte sélectionné à l'entrée en édition — signale que c'est modifiable et

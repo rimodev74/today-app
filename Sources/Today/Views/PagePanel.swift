@@ -47,12 +47,6 @@ let pagePanelFade = Animation.easeOut(duration: 0.12)
 @MainActor
 final class PagePanelPresence {
   var isPresented = false
-  /// Referme le panneau montré — pour ce qui s'ouvre PAR-DESSUS la page (la recherche ⌘K) : sans
-  /// ça, le premier Échap fermait le panneau caché derrière au lieu de la palette visible.
-  var closeShown: (() -> Void)?
-
-  /// Postée par la fenêtre quand elle révèle quelque chose au-dessus de la page.
-  static let closeRequest = Notification.Name("PagePanelPresence.closeRequest")
 }
 
 private struct PagePanelPresenceKey: EnvironmentKey {
@@ -146,11 +140,7 @@ struct PagePanelHost: ViewModifier {
         let resolved = PanelStack.resolve(open: panels.map(\.id), shown: shownID)
         for panel in panels where resolved.closing.contains(panel.id) { panel.close() }
         presence.isPresented = resolved.shown != nil
-        presence.closeShown = panels.first(where: { $0.id == resolved.shown })?.close
         if shownID != resolved.shown { shownID = resolved.shown }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: PagePanelPresence.closeRequest)) { _ in
-        presence.closeShown?()
       }
       .overlayPreferenceValue(PagePanelKey.self) { panels in
         // `panels.last` le temps de la première passe, avant que `shownID` ne l'ait rattrapé : le
@@ -217,6 +207,6 @@ private struct PagePanelChrome: View {
         LeftClickOutsideObserver(onClick: { _ in close() }, outsideOnly: true)
       }
       .background { ScrollDismissObserver(onScroll: close) }
-      .background { EscapeKeyMonitor(onEscape: close) }
+      .escapeHandler(.panel, isActive: true, perform: close)
   }
 }
