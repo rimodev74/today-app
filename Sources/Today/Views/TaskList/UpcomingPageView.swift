@@ -121,14 +121,9 @@ struct UpcomingPageView: View {
 
   private func toggle(_ task: TaskItem) {
     withAnimation(taskInsert) {
-      task.toggleCompletion()
-      if task.isCompleted {
-        task.list?.moveToEndOfSection(task)
-      } else {
-        task.list?.moveAboveCompleted(task)
-      }
+      TaskCompletion.toggle(
+        task, placement: .relocate, in: modelContext, push: remindersService.pushCompletion)
     }
-    Task { await remindersService.pushCompletion(for: task) }
   }
 
   /// Même principe que sur « Aujourd'hui » (`TodayPageView.completeReminder`) : coche le VRAI

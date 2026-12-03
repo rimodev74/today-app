@@ -383,14 +383,9 @@ struct TaskRow: View {
     guard !relocating else { return }
     withAnimation(Self.relocateDim) { relocating = true }
     withAnimation(taskInsert) {
-      task.toggleCompletion()
-      if task.isCompleted {
-        task.list?.moveToEndOfSection(task)
-      } else {
-        task.list?.moveAboveCompleted(task)
-      }
+      TaskCompletion.toggle(
+        task, placement: .relocate, in: modelContext, push: remindersService.pushCompletion)
     }
-    Task { await remindersService.pushCompletion(for: task) }
     onCompletionChanged()
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.relocateRestoreDelay) {
       withAnimation(Self.relocateRestore) { relocating = false }

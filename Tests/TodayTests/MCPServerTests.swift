@@ -83,7 +83,9 @@ final class MCPServerTests: XCTestCase {
     let container = try ModelContainer(
       for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
     let server = MCPServer(
-      container: container, effects: MCPEffects(forgetAppleItems: { _ in }, removeCover: { _ in }))
+      container: container,
+      effects: MCPEffects(
+        forgetAppleItems: { _ in }, removeCover: { _ in }, pushCompletion: { _, _ in }))
     server.start(port: 0, key: "secret")
     defer { server.stop() }
     var port: UInt16 = 0
@@ -124,7 +126,8 @@ final class MCPServerTests: XCTestCase {
     let schema = Schema([Project.self, TodoList.self, TaskItem.self, Subtask.self])
     let container = try ModelContainer(
       for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
-    let effects = MCPEffects(forgetAppleItems: { _ in }, removeCover: { _ in })
+    let effects = MCPEffects(
+      forgetAppleItems: { _ in }, removeCover: { _ in }, pushCompletion: { _, _ in })
     let first = MCPServer(container: container, effects: effects)
     first.start(port: 0, key: "k")
     defer { first.stop() }
@@ -152,7 +155,9 @@ final class MCPServerTests: XCTestCase {
     let container = try ModelContainer(
       for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
     let server = MCPServer(
-      container: container, effects: MCPEffects(forgetAppleItems: { _ in }, removeCover: { _ in }),
+      container: container,
+      effects: MCPEffects(
+        forgetAppleItems: { _ in }, removeCover: { _ in }, pushCompletion: { _, _ in }),
       connectionTimeout: timeout)
     server.start(port: 0, key: "k")
     for _ in 0..<100 {

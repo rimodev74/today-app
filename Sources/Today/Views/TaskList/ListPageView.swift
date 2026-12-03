@@ -457,8 +457,10 @@ struct ListPageView: View {
   /// Décocher depuis l'archive : la tâche revient dans le flux, à sa place — l'archivage ne l'avait
   /// jamais déplacée.
   private func restoreFromArchive(_ task: TaskItem) {
-    withAnimation(taskInsert) { task.toggleCompletion() }
-    Task { await remindersService.pushCompletion(for: task) }
+    withAnimation(taskInsert) {
+      TaskCompletion.toggle(
+        task, placement: .inPlace, in: modelContext, push: remindersService.pushCompletion)
+    }
   }
 
   /// Hors du `body` (gestes, menus, clavier) : une lecture ponctuelle, la relation peut se relire.
@@ -1443,12 +1445,9 @@ struct ListPageView: View {
   // MARK: Actions de liste
 
   private func completeAllTasks() {
-    let toggled = list.countableTasks.filter { !$0.isCompleted }
-    for task in toggled { task.toggleCompletion() }
-    try? modelContext.save()
-    for task in toggled {
-      Task { await remindersService.pushCompletion(for: task) }
-    }
+    TaskCompletion.set(
+      list.countableTasks, completed: true, placement: .inPlace, in: modelContext,
+      push: remindersService.pushCompletion)
     // Même sort qu'une case cochée à la main : sans ça, « Terminer la liste » laisserait tout
     // affiché jusqu'au prochain redessin en mode « après 1,5 s ».
     scheduleArchiveRefresh()

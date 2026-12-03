@@ -68,23 +68,26 @@ final class QuickEntryWindow {
 
   private init() {}
 
-  func toggle(container: ModelContainer) {
-    if isOpen { requestClose() } else { show(container: container) }
+  /// `reminders` : le service de l'app, le MÊME que celui des fenêtres — la capsule vit hors de
+  /// l'arbre de `ContentView` et n'en hérite pas. Sans lui, une tâche liée cochée ici se décochait
+  /// (cf. `TaskCompletion`).
+  func toggle(container: ModelContainer, reminders: RemindersService) {
+    if isOpen { requestClose() } else { show(container: container, reminders: reminders) }
   }
 
   /// Le raccourci clavier d'une action de saisie (`@today`, `#Courses`). Capsule OUVERTE, le jeton
   /// se pose sur la tâche en cours d'écriture — exactement ce que ferait l'abréviation tapée ;
   /// fermée, il ouvre la capsule avec le jeton déjà appliqué. Rouvrir dans tous les cas jetterait
   /// le titre à moitié tapé, alors que le geste ne demandait qu'à le dater.
-  func apply(token: String, container: ModelContainer) {
+  func apply(token: String, container: ModelContainer, reminders: RemindersService) {
     if let channel, isOpen {
       channel.token = token
     } else {
-      show(container: container, prefill: token)
+      show(container: container, reminders: reminders, prefill: token)
     }
   }
 
-  func show(container: ModelContainer, prefill: String = "") {
+  func show(container: ModelContainer, reminders: RemindersService, prefill: String = "") {
     let panel = self.panel ?? makePanel()
     self.panel = panel
     // Un glissement interrompu par une fermeture ne voit JAMAIS son `onEnded` : le contenu SwiftUI,
@@ -104,6 +107,7 @@ final class QuickEntryWindow {
         channel: channel, prefill: prefill, onClose: { [weak self] in self?.close() }
       )
       .modelContainer(container)
+      .environment(reminders)
     )
     hosting.layer?.backgroundColor = .clear
     panel.contentView = hosting
@@ -511,6 +515,7 @@ private struct QuickEntryView: View {
   var onClose: () -> Void
 
   @Environment(\.modelContext) private var modelContext
+  @Environment(RemindersService.self) private var remindersService
   @Query(sort: [SortDescriptor(\TodoList.sortIndex)]) private var lists: [TodoList]
   @Query(sort: [SortDescriptor(\Project.sortIndex)]) private var projects: [Project]
   /// Toutes les tâches, chargées À LA DEMANDE — pas par un `@Query`.
@@ -963,17 +968,16 @@ private struct QuickEntryView: View {
   /// Cocher depuis la capsule. Elle RESTE ouverte : on en coche souvent deux ou trois d'affilée, et
   /// Échap la referme.
   private func toggle(_ task: TaskItem) {
-    withAnimation(Self.checkFlow) { task.toggleCompletion() }
+    // Rang inchangé, comme avant : la capsule ne montre pas la liste où la tâche descendrait.
+    // `TaskCompletion` enregistre tout de suite (le panneau peut se fermer avant tout autosave)
+    // et ENVOIE la coche à Rappels — l'enregistrement seul réveillait la passe, qui relisait
+    // Rappels « non coché » et défaisait la coche une seconde plus tard.
+    withAnimation(Self.checkFlow) {
+      TaskCompletion.toggle(
+        task, placement: .inPlace, in: modelContext, push: remindersService.pushCompletion)
+    }
     // La coche déplace l'anneau de la liste de cette tâche : le décompte stocké doit la suivre.
     counts = SidebarCounts(tasks: allTasks)
-    // Enregistré tout de suite plutôt que laissé à l'autosave : c'est `ModelContext.didSave` qui
-    // réveille la passe Rappels (cf. `ContentView.syncWithReminders`), et le panneau peut très bien
-    // se fermer avant qu'un autosave ne tombe.
-    // ponytail: pas de `pushCompletion` direct comme dans `TaskRow` — `RemindersService` n'est pas
-    // dans l'environnement de ce panneau, qui vit hors de l'arbre de `ContentView`. Fenêtre
-    // principale fermée, la coche part donc au prochain réveil de la synchro, comme le fait déjà
-    // une tâche créée ici.
-    try? modelContext.save()
   }
 
   /// Une commande n'écrit rien : elle emmène ailleurs, et la capsule s'efface derrière elle — même

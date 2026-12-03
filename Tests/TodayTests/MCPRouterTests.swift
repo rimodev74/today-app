@@ -9,6 +9,7 @@ final class MCPRouterTests: XCTestCase {
   private var context: ModelContext!
   private var forgotten: [[String]] = []
   private var removedCovers: [UUID] = []
+  private var pushed: [(completed: Bool, id: String)] = []
 
   override func setUpWithError() throws {
     let schema = Schema([Project.self, TodoList.self, TaskItem.self, Subtask.self])
@@ -16,6 +17,7 @@ final class MCPRouterTests: XCTestCase {
     context = ModelContext(try ModelContainer(for: schema, configurations: config))
     forgotten = []
     removedCovers = []
+    pushed = []
   }
 
   private var router: MCPRouter {
@@ -23,7 +25,8 @@ final class MCPRouterTests: XCTestCase {
       context: context,
       effects: MCPEffects(
         forgetAppleItems: { [unowned self] in forgotten.append($0) },
-        removeCover: { [unowned self] in removedCovers.append($0) }))
+        removeCover: { [unowned self] in removedCovers.append($0) },
+        pushCompletion: { [unowned self] in pushed.append(($0, $1)) }))
   }
 
   private func rpc(_ method: String, _ params: JSONValue = .object([:])) -> JSONValue? {
@@ -171,6 +174,26 @@ final class MCPRouterTests: XCTestCase {
     let sub = task.addSubtask()
     call("update_item", ["id": .string(sub.uuid.uuidString), "completed": .bool(true)])
     XCTAssertTrue(sub.isDone)
+  }
+
+  /// Le bug : cochée par Claude, une tâche liée à un rappel n'envoyait rien à Rappels — la passe
+  /// suivante relisait « non coché » et la décochait. La coche part désormais, après
+  /// l'enregistrement, et une seule fois même si Claude la redemande.
+  func testUpdateItemSendsTheCompletionToReminders() throws {
+    let list = makeList(makeProject())
+    let id = call("create_task", ["list_id": .string(list), "title": .string("T")]).0["id"]!
+    let task = try XCTUnwrap(try context.fetch(FetchDescriptor<TaskItem>()).first)
+    task.reminderIdentifier = "R1"
+
+    call("update_item", ["id": id, "completed": .bool(true)])
+    call("update_item", ["id": id, "completed": .bool(true)])
+
+    XCTAssertEqual(pushed.map(\.id), ["R1"])
+    XCTAssertEqual(pushed.first?.completed, true)
+    XCTAssertFalse(context.hasChanges)
+
+    call("update_item", ["id": id, "completed": .bool(false)])
+    XCTAssertEqual(pushed.last?.completed, false)
   }
 
   func testUpdateItemNotesRoundTrip() {

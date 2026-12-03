@@ -174,6 +174,8 @@ final class TaskItem {
     if isBlank { title = "Nouvelle tâche" }
   }
 
+  /// La bascule nue. Un GESTE passe par `TaskCompletion`, qui y ajoute le rang, l'enregistrement et
+  /// l'envoi vers Rappels — sans lui, une tâche liée se décoche toute seule.
   func toggleCompletion() {
     isCompleted.toggle()
     completedAt = isCompleted ? Date() : nil

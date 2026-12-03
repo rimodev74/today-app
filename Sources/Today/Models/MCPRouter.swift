@@ -7,6 +7,9 @@ import SwiftData
 struct MCPEffects {
   let forgetAppleItems: ([String]) -> Void
   let removeCover: (UUID) -> Void
+  /// Le `push` de `TaskCompletion` : sans lui, une tâche liée cochée par Claude se décochait une
+  /// seconde plus tard (cf. l'en-tête de `TaskCompletion`).
+  let pushCompletion: TaskCompletion.Push
 }
 
 /// Le serveur MCP de Today, moins le réseau : JSON-RPC en entrée, JSON-RPC en sortie, écritures sur
@@ -231,8 +234,16 @@ struct MCPRouter {
     task.sortIndex = (list.tasks.map(\.sortIndex).max() ?? -1) + 1
     context.insertAndSave(task)
     appendMissingSubtasks(args, to: task)
-    if args["completed"]?.boolValue == true { task.toggleCompletion() }
+    if args["completed"]?.boolValue == true { complete(task, true) }
     return try saved(created(task.uuid, true))
+  }
+
+  /// Rang inchangé, comme avant : Claude coche souvent en masse, et rien n'est à l'écran pour
+  /// suivre la tâche qui descendrait.
+  private func complete(_ task: TaskItem, _ completed: Bool) {
+    TaskCompletion.set(
+      [task], completed: completed, placement: .inPlace, in: context,
+      push: effects.pushCompletion)
   }
 
   private func appendMissingSubtasks(_ args: JSONValue, to task: TaskItem) {
@@ -266,7 +277,7 @@ struct MCPRouter {
     if let task = fetch(TaskItem.self, #Predicate { $0.uuid == id }) {
       if let title { task.title = title }
       if let newNotes { task.notes = newNotes }
-      if let completed, completed != task.isCompleted { task.toggleCompletion() }
+      if let completed { complete(task, completed) }
     } else if let sub = fetch(Subtask.self, #Predicate { $0.uuid == id }) {
       if newNotes != nil { throw ToolError("Une sous-tâche n'a pas de notes.") }
       if let title { sub.title = title }
