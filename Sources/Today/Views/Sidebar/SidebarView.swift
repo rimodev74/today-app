@@ -482,10 +482,8 @@ struct SidebarView: View {
           .contentShape(Rectangle())
           .highPriorityGesture(
             TapGesture().onEnded {
-              withAnimation(disclosureFlow) {
-                area.isCollapsed.toggle()
-                try? modelContext.save()
-              }
+              withAnimation(disclosureFlow) { area.isCollapsed.toggle() }
+              modelContext.saveWhenSettled()  // après le dépliant (cf. `ModelContext+Edits`)
             }
           )
       }
@@ -953,7 +951,7 @@ struct SidebarView: View {
       project.sortIndex = (projects.map(\.sortIndex).max() ?? -1) + 1
       area?.isCollapsed = false
     }
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   private func delete(_ area: Area) {
