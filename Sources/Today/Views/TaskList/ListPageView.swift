@@ -702,7 +702,7 @@ struct ListPageView: View {
         move(task, to: destination)
       }
     }
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   /// Entrée sur le titre d'une en-tête : ferme son édition ET enchaîne sur le champ « Nouvelle
@@ -1482,7 +1482,7 @@ struct ListPageView: View {
     // Comme les autres pages : la tâche quitte celle-ci, sélection/édition ne doivent plus la viser.
     focus.forget(task)
     task.file(to: target, in: modelContext)
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   /// Déplace une en-tête ET son bloc (les tâches rattachées) vers une autre liste, à la fin,

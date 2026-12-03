@@ -806,14 +806,14 @@ struct SidebarView: View {
 
   private func toggleCollapse(_ project: Project) {
     project.isCollapsed.toggle()
-    try? modelContext.save()  // écriture explicite, comme partout ailleurs dans l'app
+    modelContext.saveWhenSettled()  // après le dépliant (cf. `ModelContext+Edits`)
   }
 
   /// Déplie un projet — jamais l'inverse : appelée au survol d'un glisser (cf. `projectsGroup`),
   /// où seul DÉPLIER a un sens. Un `toggleCollapse` y aurait refermé un projet déjà ouvert.
   private func expand(_ project: Project) {
     project.isCollapsed = false
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   private func startRename(_ id: PersistentIdentifier) {
@@ -1158,7 +1158,7 @@ struct SidebarView: View {
       motion.clear()
       draggedKeys = []
     }
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   private func commitProjectMove(_ id: PersistentIdentifier, layout: ReorderLayout<RowKey>) {

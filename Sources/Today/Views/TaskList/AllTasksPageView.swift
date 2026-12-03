@@ -193,7 +193,7 @@ struct AllTasksPageView: View {
     ) { ordered in
       // Toutes comparables entre elles (même liste) : renuméroter la séquence entière est juste.
       TaskItem.stampSmartOrder(ordered)
-      try? modelContext.save()
+      modelContext.saveWhenSettled()
     }
   }
 
@@ -231,7 +231,7 @@ struct AllTasksPageView: View {
   private func move(_ task: TaskItem, to target: TaskDestination) {
     focus.forget(task)
     task.file(to: target, in: modelContext)
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   private func duplicate(_ task: TaskItem) {

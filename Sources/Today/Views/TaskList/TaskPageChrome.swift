@@ -519,7 +519,7 @@ func dropTaskDrag(
   withAnimation(taskDrop) {
     if let filed, let dragged {
       dragged.file(to: filed, in: context)
-      try? context.save()
+      context.saveWhenSettled()
     } else if let ordered {
       write(ordered)
     }
@@ -563,6 +563,7 @@ func reopenAfterDrag(_ collapse: Binding<TaskDragCollapse>) {
 /// reste inerte plutôt que de relâcher la sélection au moindre clic, faute de savoir où sont les
 /// lignes.
 struct TaskPageBase: ViewModifier {
+  @Environment(\.modelContext) private var modelContext
   @Binding var focus: TaskFocus
   /// Les pans que la page AFFICHE, dans l'ordre où elle les rend — pas un ordre de lignes recopié
   /// à la main (cf. `TaskPageBlock`, qui dit pourquoi la nuance a coûté cher). L'aplatissement est
@@ -688,12 +689,19 @@ struct TaskPageBase: ViewModifier {
       //
       // On regarde ce qui n'est PLUS édité (`previous`) : la tâche existe encore à cet instant,
       // c'est justement ce qui permet de la lire avant de trancher.
+      //
+      // Et toute AUTRE fin d'édition enregistre, au même endroit et pour la même raison : c'est la
+      // fin du geste « éditer » (titre, notes, sous-tâches), et la laisser à l'autosave le faisait
+      // tomber 0 à 20 s plus tard, au milieu du geste suivant (cf. `ModelContext+Edits`).
       .onChange(of: focus.editing) { previous, _ in
-        guard let previous,
-          let abandoned = rows.first(where: { $0.persistentModelID == previous }),
+        guard let previous else { return }
+        if let abandoned = rows.first(where: { $0.persistentModelID == previous }),
           abandoned.isBlank
-        else { return }
-        delete(abandoned)
+        {
+          delete(abandoned)
+        } else {
+          modelContext.saveWhenSettled()
+        }
       }
       // ⌘N appartient au menu *Fichier* (cf. `MainMenuCommands`), qui le porte pour les cinq pages
       // d'un coup — c'est ce socle qui publie l'action. Un moniteur `NSEvent` vivait ici : il

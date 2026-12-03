@@ -22,6 +22,9 @@ struct SubtaskRowView: View {
     HStack(spacing: 10) {
       Button {
         subtask.isDone.toggle()
+        // La fin du geste (cf. `ModelContext+Edits`) : cochée au repos, rien d'autre ne l'écrirait
+        // avant l'autosave.
+        subtask.modelContext?.saveWhenSettled()
       } label: {
         subtaskCheckbox
       }

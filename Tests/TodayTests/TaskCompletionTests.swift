@@ -83,53 +83,40 @@ final class TaskCompletionTests: XCTestCase {
     XCTAssertTrue(tasks.allSatisfy(\.isCompleted))
   }
 
-  /// Le scénario du bug : coche, enregistrement, ET l'état part chez Rappels — après SwiftData.
-  /// Une tâche sans rappel n'envoie rien.
-  func testLaCocheEnregistrePuisPartVersRappels() throws {
+  /// Le scénario du bug : l'état part chez Rappels TOUT DE SUITE — une passe tombée avant
+  /// l'enregistrement ne doit pas trouver Rappels sans écriture notée. Une tâche sans rappel
+  /// n'envoie rien.
+  func testLaCochePartVersRappelsSansAttendreLEnregistrement() throws {
     let ctx = try makeContext()
     let (_, tasks) = seed(ctx)
     tasks[1].reminderIdentifier = "R1"
     try ctx.save()
-    var unsavedWhenPushed: Bool?
 
-    TaskCompletion.toggle(tasks[1], placement: .inPlace, in: ctx) { completed, id in
-      unsavedWhenPushed = ctx.hasChanges
-      self.push(completed, id)
-    }
+    TaskCompletion.toggle(tasks[1], placement: .inPlace, in: ctx, push: push)
     TaskCompletion.toggle(tasks[0], placement: .inPlace, in: ctx, push: push)
 
     XCTAssertEqual(pushed.map(\.id), ["R1"])
     XCTAssertEqual(pushed.first?.completed, true)
-    XCTAssertEqual(unsavedWhenPushed, false, "SwiftData a fini quand EventKit commence")
-    XCTAssertFalse(ctx.hasChanges)
+    XCTAssertTrue(ctx.hasChanges, "l'enregistrement attend la fin du geste")
   }
 
-  /// Enregistrement raté : rien ne part chez Rappels tant que le disque dit l'inverse — seulement
-  /// au prochain enregistrement réussi.
-  func testEnregistrementRate_lEnvoiAttendLeProchain() throws {
-    // Un store sur disque relu par un contexte qui REFUSE d'enregistrer (cf. `CascadeDeleteTests`) :
-    // un store en mémoire ne s'ouvre pas en lecture seule.
-    let url = FileManager.default.temporaryDirectory
-      .appendingPathComponent("TaskCompletion-\(UUID().uuidString).store")
-    defer { try? FileManager.default.removeItem(at: url) }
-    let seeding = ModelContext(
-      try ModelContainer(
-        for: schema, configurations: ModelConfiguration(schema: schema, url: url)))
-    let (_, seeded) = seed(seeding)
-    seeded[0].reminderIdentifier = "R0"
-    try seeding.save()
-    let ctx = ModelContext(
-      try ModelContainer(
-        for: schema,
-        configurations: ModelConfiguration(schema: schema, url: url, allowsSave: false)))
-    let task = try XCTUnwrap(
-      try ctx.fetch(FetchDescriptor<TaskItem>()).first { $0.reminderIdentifier == "R0" })
+  /// La politique d'enregistrement (`saveWhenSettled`) : une rafale de coches, UN enregistrement,
+  /// une fois l'animation passée — ni tout de suite, ni jamais.
+  func testUneRafaleDeCochesNEnregistreQuUneFoisApresLeGeste() throws {
+    let ctx = try makeContext()
+    let (_, tasks) = seed(ctx)
+    try ctx.save()
+    var saves = 0
+    let observer = NotificationCenter.default.addObserver(
+      forName: ModelContext.didSave, object: ctx, queue: nil
+    ) { _ in saves += 1 }
+    defer { NotificationCenter.default.removeObserver(observer) }
 
-    TaskCompletion.toggle(task, placement: .inPlace, in: ctx, push: push)
-    XCTAssertTrue(pushed.isEmpty)
-    XCTAssertTrue(task.isCompleted, "rien n'est annulé")
+    for task in tasks { TaskCompletion.toggle(task, placement: .relocate, in: ctx, push: push) }
+    XCTAssertEqual(saves, 0, "rien pendant l'animation")
 
-    NotificationCenter.default.post(name: ModelContext.didSave, object: ctx)
-    XCTAssertEqual(pushed.map(\.id), ["R0"])
+    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    XCTAssertEqual(saves, 1)
+    XCTAssertFalse(ctx.hasChanges)
   }
 }

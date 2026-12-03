@@ -50,6 +50,8 @@ final class ProjectColorPanel: NSObject {
     let color = ProjectColor.custom(hex)
     guard project.color != color else { return }
     project.color = color
-    try? context.save()
+    // Le nuancier écrit à chaque mouvement de la roue : un enregistrement à la fin du geste, pas
+    // un par image (cf. `ModelContext+Edits`).
+    context.saveWhenSettled()
   }
 }

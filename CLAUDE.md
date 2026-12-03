@@ -193,7 +193,11 @@ AVANT la première ligne de code — sinon on rachète un défaut déjà payé.
   Compter avant d'y toucher : `sqlite3 default.store "select count(*) from ZTASKITEM;"`.
 - **EventKit s'écrit APRÈS SwiftData, jamais pendant** : lire les identifiants → supprimer et
   enregistrer → effacer les rappels. **Et seulement si l'enregistrement a RÉUSSI** — sinon
-  `runAfterNextSave`. Jamais `rollback()` sur le contexte de l'interface : mesuré, il fait tomber
+  `runAfterNextSave`. Seule exception, la COCHE : elle part tout de suite vers Rappels et
+  s'enregistre en fin de geste — attendre rouvrait la coche défaite (cf. `TaskCompletion`).
+- **Un geste qui écrit enregistre quand il est retombé** : `saveWhenSettled()`, jamais
+  l'autosave, jamais dans son animation. Synchrone seulement quand l'appelant en dépend
+  (insertion, suppression, MCP). → en-tête de `ModelContext+Edits.swift`. Jamais `rollback()` sur le contexte de l'interface : mesuré, il fait tomber
   SwiftData après une cascade et laisse un état incohérent sinon (→ `PIEGES.md` § SwiftData).
 - **Rien d'Apple ne s'efface sans PREUVES** (`VanishEvidence`) : vu vivant dans la session, absent
   ≥ 120 s ET sur ≥ 3 passes, hors de toute disparition en masse. Ne jamais raccourcir ces seuils

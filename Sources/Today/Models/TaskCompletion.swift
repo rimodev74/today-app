@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 /// LA coche — le seul chemin par lequel un geste coche ou décoche une tâche : bascule, règle de rang,
-/// enregistrement, puis l'état part vers Rappels.
+/// envoi vers Rappels, enregistrement.
 ///
 /// Sept endroits l'écrivaient chacun à sa façon, avec trois comportements. Les deux qui
 /// n'envoyaient rien à Rappels (la capsule, le MCP) avaient un bug réel : une tâche liée, cochée
@@ -22,24 +22,28 @@ enum TaskCompletion {
   /// la page Archives, « Terminer la liste », la capsule et le MCP.
   enum Placement { case relocate, inPlace }
 
-  /// Écrit l'état d'une complétion chez Apple, par IDENTIFIANT de rappel : une chaîne survit à ce
-  /// que SwiftData pourrait effacer entre l'enregistrement raté et le suivant.
+  /// Écrit l'état d'une complétion chez Apple, par identifiant de rappel.
   typealias Push = (_ completed: Bool, _ reminderIdentifier: String) -> Void
 
   static func toggle(
-    _ task: TaskItem, placement: Placement, in context: ModelContext, push: @escaping Push
+    _ task: TaskItem, placement: Placement, in context: ModelContext, push: Push
   ) {
     set([task], completed: !task.isCompleted, placement: placement, in: context, push: push)
   }
 
   /// Ne touche que les tâches qui changent d'état : recocher une cochée réécrirait `completedAt`.
   ///
-  /// EventKit APRÈS SwiftData, et seulement si l'enregistrement a réussi — sinon au prochain qui
-  /// réussit (`runAfterNextSave`) : la règle de CLAUDE.md § Les données, la même que pour une
-  /// suppression.
+  /// L'envoi vers Rappels part TOUT DE SUITE, l'enregistrement à la fin du geste
+  /// (`saveWhenSettled`, après l'animation) — l'exception assumée à « EventKit après SwiftData ».
+  /// Attendre l'enregistrement rouvrait le bug ci-dessus : une passe tombée entre la coche et lui
+  /// lisait Rappels « non coché » sans écriture notée, et défaisait la coche — deux coches à moins
+  /// d'une seconde d'écart y suffiraient. Et une complétion n'a pas le risque d'une suppression :
+  /// aucun identifiant ne meurt. Si l'enregistrement rate, Rappels porte l'état que l'utilisateur a
+  /// choisi, la tâche aussi en mémoire, et au lancement suivant Apple fait foi : les deux côtés
+  /// convergent sur son geste.
   static func set(
     _ tasks: [TaskItem], completed: Bool, placement: Placement, in context: ModelContext,
-    push: @escaping Push
+    push: Push
   ) {
     let changing = tasks.filter { $0.isCompleted != completed }
     guard !changing.isEmpty else { return }
@@ -48,8 +52,7 @@ enum TaskCompletion {
       guard placement == .relocate, let list = task.list else { continue }
       if completed { list.moveToEndOfSection(task) } else { list.moveAboveCompleted(task) }
     }
-    let linked = changing.compactMap(\.reminderIdentifier)
-    let send = { for id in linked { push(completed, id) } }
-    if context.saveReportingSuccess() { send() } else { context.runAfterNextSave(send) }
+    for id in changing.compactMap(\.reminderIdentifier) { push(completed, id) }
+    context.saveWhenSettled()
   }
 }

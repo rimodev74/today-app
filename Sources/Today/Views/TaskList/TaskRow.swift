@@ -126,13 +126,22 @@ struct TaskRow: View {
     withAnimation(pagePanelFade) { panel = kind }
   }
 
+  /// La fermeture d'un panneau (« Quand », rappel) est la fin de son geste : ce qu'il a écrit
+  /// s'enregistre là (cf. `ModelContext+Edits`).
   private func closePanel() {
     withAnimation(pagePanelFade) { panel = nil }
+    modelContext.saveWhenSettled()
   }
 
   /// La liaison que `pagePanel` attend : il ne sait que refermer, l'ouverture passe par `openPanel`.
   private var panelPresented: Binding<Bool> {
-    Binding(get: { panel != nil }, set: { if !$0 { panel = nil } })
+    Binding(
+      get: { panel != nil },
+      set: {
+        guard !$0 else { return }
+        panel = nil
+        modelContext.saveWhenSettled()
+      })
   }
 
   /// UN SEUL arbre de vues, jamais un if/else entre deux racines : c'est ce qui rend la
@@ -808,6 +817,13 @@ struct TaskRow: View {
   /// Suppression d'une sous-tâche (corbeille au survol ou clic droit).
   private func removeSubtask(_ subtask: Subtask) {
     withAnimation(taskFlow) { modelContext.delete(subtask) }
+    modelContext.saveWhenSettled()
+  }
+
+  /// Un choix de menu écrit, puis enregistre : c'est la fin de son geste (cf. `ModelContext+Edits`).
+  private func commit(_ change: () -> Void) {
+    change()
+    modelContext.saveWhenSettled()
   }
 
   /// Supprime la sous-tâche d'uuid donné si son titre est vide (appelé au départ du focus). Suppression
@@ -819,6 +835,9 @@ struct TaskRow: View {
       subtask.title.trimmingCharacters(in: .whitespaces).isEmpty
     else { return }
     withAnimation(taskFlow) { modelContext.delete(subtask) }
+    // Souvent juste APRÈS la fin de l'édition (le focus retombe à `nil` en la fermant) : sa
+    // demande rejoint celle de l'édition, un seul enregistrement pour les deux.
+    modelContext.saveWhenSettled()
   }
 
   // MARK: Actions au survol / clic droit
@@ -954,13 +973,13 @@ struct TaskRow: View {
     // Les deux mêmes raccourcis qu'en tête de `WhenPicker`, mêmes symboles : c'est le même geste,
     // il ne peut pas se présenter autrement d'un endroit à l'autre. Le panneau reste pour le reste.
     Button {
-      task.when = Calendar.current.startOfDay(for: Date())
+      commit { task.when = Calendar.current.startOfDay(for: Date()) }
     } label: {
       Label("Aujourd'hui", systemImage: SmartList.today.systemImage)
     }
     Button {
       let today = Calendar.current.startOfDay(for: Date())
-      task.when = Calendar.current.date(byAdding: .day, value: 1, to: today) ?? today
+      commit { task.when = Calendar.current.date(byAdding: .day, value: 1, to: today) ?? today }
     } label: {
       Label("Demain", systemImage: "sunrise.fill")
     }
@@ -1030,10 +1049,10 @@ struct TaskRow: View {
       }
       Section("Estimation") {
         ForEach(Estimate.presets, id: \.self) { minutes in
-          Button(Estimate.label(minutes) ?? "") { task.estimateMinutes = minutes }
+          Button(Estimate.label(minutes) ?? "") { commit { task.estimateMinutes = minutes } }
         }
         if task.estimateMinutes > 0 {
-          Button("Retirer la durée") { task.estimateMinutes = 0 }
+          Button("Retirer la durée") { commit { task.estimateMinutes = 0 } }
         }
       }
     } label: {
@@ -1067,7 +1086,7 @@ struct TaskRow: View {
       // séparé.
       ForEach(Priority.allCases) { priority in
         Button {
-          task.priority = priority
+          commit { task.priority = priority }
         } label: {
           Label(priority.label, systemImage: priority.systemImage)
         }

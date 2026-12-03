@@ -428,6 +428,31 @@ Pour diagnostiquer un rendu de trop : `Self._printChanges()` dit QUELLE dépenda
 `sample` ne dira jamais. Pour déclencher un geste sans souris, un `.task` temporaire piloté par une
 variable d'environnement vaut mieux qu'un clic simulé.
 
+### Un enregistrement coûte ~35 ms — et `sample` attaché le montre dix fois plus cher
+
+(3 décembre 2026, banc rejoué sur TodayDev, 172 tâches dont 150 liées à des rappels factices.)
+Sonde sans glissement : un titre modifié puis enregistré bloque le fil principal **31 à 37 ms**,
+d'un seul tenant, ~30 ms après le `save()` — refetch des `@Query`, corps de « Aujourd'hui » et
+décompte de la sidebar. Sans enregistrement, rien au-dessus de 30 ms.
+
+Le même banc, `sample` attaché, montrait trois paquets de 100 à 300 ms et des glissements à
+20–60 ms par image : **l'échantillonneur à 1 ms gonflait tout d'un facteur dix**, et une première
+série de conclusions (« enregistrer en fin d'édition fait sauter la première image du glissement
+suivant ») est tombée à la re-mesure. Règle : `sample` pour savoir OÙ part le temps ; les
+durées d'image se mesurent sans lui.
+
+Ce qui en a découlé (`ModelContext.saveWhenSettled`) : ni l'autosave (toutes les ~10 s au banc,
+n'importe où — en plein glissement compris), ni l'enregistrement IMMÉDIAT, qui tombait dans
+l'animation : dans une coche, ses ~35 ms alourdissaient les trois premières images (1ʳᵉ image
+65 ms de médiane contre 49 sans). Différé de 0,4 s, il tombe après l'animation (1ʳᵉ image 46 ms,
+bloc de ~25 ms à 0,47 s, fenêtre immobile).
+
+Et la passe Rappels, qui part 1 s après un enregistrement, tombait en plein glissement 10 fois
+sur 10 dès qu'un geste venait d'écrire. Elle se réarme désormais tant qu'un bouton est tenu
+(0 sur 10). Au banc, ça ne se voyait PAS dans les images (2,8 à 3,6 ms, trou max 9 à 24 ms, dans
+les deux cas) : son travail est découpé par ses `await`. Ce qu'on retire du glissement, c'est
+l'enregistrement qu'elle fait quand elle a changé quelque chose.
+
 ### Lire une propriété d'un `@Model` n'est PAS un accès mémoire
 
 Ça traverse la machinerie SwiftData (`_$backingData`). Conséquence non évidente : un comparateur

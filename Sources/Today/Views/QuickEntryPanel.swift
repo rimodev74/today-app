@@ -969,9 +969,9 @@ private struct QuickEntryView: View {
   /// Échap la referme.
   private func toggle(_ task: TaskItem) {
     // Rang inchangé, comme avant : la capsule ne montre pas la liste où la tâche descendrait.
-    // `TaskCompletion` enregistre tout de suite (le panneau peut se fermer avant tout autosave)
-    // et ENVOIE la coche à Rappels — l'enregistrement seul réveillait la passe, qui relisait
-    // Rappels « non coché » et défaisait la coche une seconde plus tard.
+    // `TaskCompletion` ENVOIE la coche à Rappels — l'enregistrement seul réveillait la passe, qui
+    // relisait Rappels « non coché » et défaisait la coche une seconde plus tard. Son
+    // enregistrement différé vit sur le contexte, pas sur le panneau : il survit à sa fermeture.
     withAnimation(Self.checkFlow) {
       TaskCompletion.toggle(
         task, placement: .inPlace, in: modelContext, push: remindersService.pushCompletion)

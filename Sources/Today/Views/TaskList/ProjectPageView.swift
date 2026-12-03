@@ -332,7 +332,7 @@ struct ProjectPageView: View {
   private func move(_ task: TaskItem, to target: TaskDestination) {
     focus.forget(task)
     task.file(to: target, in: modelContext)
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   private func duplicate(_ task: TaskItem) {

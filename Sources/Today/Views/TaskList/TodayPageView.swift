@@ -255,7 +255,7 @@ struct TodayPageView: View {
       reorder, onto: filing, lists: activeLists, in: modelContext, collapse: $dragCollapse
     ) { ordered in
       TaskItem.stampSmartOrder(ordered)
-      try? modelContext.save()
+      modelContext.saveWhenSettled()
     }
   }
 
@@ -280,7 +280,7 @@ struct TodayPageView: View {
   private func move(_ task: TaskItem, to target: TaskDestination) {
     focus.forget(task)
     task.file(to: target, in: modelContext)
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   private func duplicate(_ task: TaskItem) {

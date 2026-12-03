@@ -1,7 +1,49 @@
+import AppKit
 import Foundation
 import SwiftData
 
+/// LA POLITIQUE D'ENREGISTREMENT — un geste qui écrit demande un enregistrement, et il part quand
+/// le geste est RETOMBÉ : `saveWhenSettled()`.
+///
+/// L'autosave de SwiftData n'est qu'un filet : il part à un instant quelconque (toutes les ~10 s
+/// au banc), et son `didSave` relance les `@Query`, la barre latérale et la passe Rappels — en plein
+/// geste SUIVANT. C'était le « saccadé aléatoire » (cf. `PIEGES.md` § SwiftData).
+///
+/// Ni tout de suite, ni au hasard : mesuré le 3 décembre 2026 sur TodayDev (172 tâches, sans
+/// `sample` attaché — il gonflait tout d'un facteur dix), un enregistrement bloque le fil principal
+/// **31 à 37 ms** juste après lui (refetch des `@Query`, corps de page, décompte de la sidebar).
+/// Fait DANS l'animation d'une coche, il alourdissait ses trois premières images de ~35 ms. Fait
+/// 0,4 s plus tard, l'animation est finie (`taskInsert`, la plus longue courbe de geste, dure
+/// 0,35 s) et le bloc tombe sur une fenêtre immobile.
+///
+/// Où se trouve la fin du geste :
+/// - un clic qui écrit (case, menu, corbeille) : dans son action, après la mutation —
+///   `TaskCompletion` pour la coche, `TaskRow.commit` pour le menu d'une rangée ;
+/// - un panneau (« Quand », rappel) : à sa fermeture (`TaskRow.closePanel`) ;
+/// - une édition (titre, notes, sous-tâches) : quand elle se referme, quel qu'en soit le chemin
+///   (`TaskPageBase`, `.onChange(of: focus.editing)`) — PAS à chaque frappe, qui réveillerait la
+///   synchro par caractère ;
+/// - un glissement : au relâchement (`dropTaskDrag`).
+///
+/// Ce qui enregistre TOUT DE SUITE, parce que l'appelant en dépend : une insertion dont la vue va
+/// mémoriser l'identifiant (`insertAndSave`, les duplications), une suppression suivie d'un effet
+/// chez Apple (`deleteTasksAndSave`, `deleteCascadeAndSave`), le MCP (sa réponse dit si c'est
+/// écrit), la passe Rappels elle-même.
+///
+/// Et symétriquement, la passe Rappels ne tourne pas pendant un glissement en vol : elle se
+/// réarme (`RemindersSyncPass.schedule`).
 extension ModelContext {
+  /// Enregistre quand le geste en cours est retombé : 0,4 s après le DERNIER appel (une rafale de
+  /// coches ne fait qu'un enregistrement), et jamais tant qu'un bouton de la souris est tenu — un
+  /// glissement commencé entre-temps le repousse à son relâchement.
+  ///
+  /// `ModelContext` et pas la vue : la capsule ou une rangée peuvent disparaître avant l'échéance,
+  /// leur contexte non. Sans changement en attente à l'échéance (un enregistrement immédiat est
+  /// passé entre-temps), rien n'est écrit.
+  func saveWhenSettled() {
+    SettledSave.schedule(self, after: SettledSave.delay)
+  }
+
   /// Insère un modèle et l'enregistre aussitôt.
   ///
   /// À utiliser dès que la vue va mémoriser l'identifiant du modèle créé (identité d'un
@@ -146,6 +188,38 @@ extension ModelContext {
     }
     forget(doomed)
     return true
+  }
+}
+
+/// L'enregistrement différé de chaque contexte (cf. `ModelContext.saveWhenSettled`). Même motif
+/// d'isolation que `AfterNextSave`, juste en dessous, et pour la même raison.
+private enum SettledSave {
+  /// ponytail: 0,4 s = `taskInsert` (0,35 s, la plus longue courbe de geste) plus une marge. Une
+  /// courbe plus longue un jour demandera de remonter ce chiffre avec elle.
+  static let delay: TimeInterval = 0.4
+  /// Réessai tant que le bouton est tenu : court, pour enregistrer peu après le relâchement.
+  private static let retry: TimeInterval = 0.1
+
+  private nonisolated(unsafe) static var pending: [ObjectIdentifier: DispatchWorkItem] = [:]
+
+  static func schedule(_ context: ModelContext, after delay: TimeInterval) {
+    dispatchPrecondition(condition: .onQueue(.main))
+    let key = ObjectIdentifier(context)
+    pending[key]?.cancel()
+    let work = DispatchWorkItem { [weak context] in
+      guard let context else {
+        pending[key] = nil
+        return
+      }
+      guard NSEvent.pressedMouseButtons == 0 else {
+        schedule(context, after: retry)
+        return
+      }
+      pending[key] = nil
+      if context.hasChanges { try? context.save() }
+    }
+    pending[key] = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
   }
 }
 
