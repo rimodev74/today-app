@@ -36,7 +36,7 @@ struct PointingHandCursorArea: NSViewRepresentable {
 /// propre hit-test empêchait alors la sélection ET le menu de se déclencher. On observe donc le
 /// clic droit à CÔTÉ, via un moniteur NSEvent (même mécanisme que `TaskKeyMonitor`) qui ne
 /// consomme JAMAIS l'événement (toujours `return event`) et retrouve la ligne visée par géométrie,
-/// dans le même espace de coordonnées (`Self.dragSpace`) que `rowFrames` — sans jamais toucher au
+/// dans le même espace de coordonnées (`taskPageSpace`) que les cadres des lignes — sans jamais toucher au
 /// menu natif, qui continue de s'afficher par son propre mécanisme, intact.
 struct RightClickObserver: NSViewRepresentable {
   var onRightClick: (CGPoint) -> Void
@@ -60,9 +60,9 @@ struct RightClickObserver: NSViewRepresentable {
     coordinator.uninstall()
   }
 
-  /// Origine haut-gauche, comme tous les espaces de coordonnées SwiftUI (dont `Self.dragSpace`) :
+  /// Origine haut-gauche, comme tous les espaces de coordonnées SwiftUI (dont `taskPageSpace`) :
   /// sans ce `isFlipped`, la conversion depuis `event.locationInWindow` (origine bas-gauche AppKit)
-  /// donnerait un point inversé en Y par rapport à `rowFrames`.
+  /// donnerait un point inversé en Y par rapport aux cadres des lignes.
   final class HitTestView: NSView {
     override var isFlipped: Bool { true }
   }
@@ -104,7 +104,7 @@ struct RightClickObserver: NSViewRepresentable {
 /// la page, et jamais la sidebar (hors de cet arbre de vues). Même mécanisme que
 /// `RightClickObserver` : un moniteur NSEvent voit TOUT clic de la fenêtre, ne le consomme JAMAIS
 /// (toujours `return event`, aucun risque de voler un clic destiné à un contrôle), et le convertit
-/// dans le même repère (`Self.dragSpace`) que `rowFrames` pour la comparaison géométrique.
+/// dans le même repère (`taskPageSpace`) que les cadres des lignes pour la comparaison géométrique.
 ///
 /// Deux usages, et ils ne se taisent pas au même moment :
 /// - **la page** (par défaut) reçoit TOUS les clics et tranche elle-même par ses cadres de lignes —
@@ -139,7 +139,7 @@ struct LeftClickOutsideObserver: NSViewRepresentable {
     coordinator.uninstall()
   }
 
-  /// Origine haut-gauche, comme `Self.dragSpace` : cf. `RightClickObserver.HitTestView`.
+  /// Origine haut-gauche, comme `taskPageSpace` : cf. `RightClickObserver.HitTestView`.
   final class HitTestView: NSView {
     override var isFlipped: Bool { true }
   }
