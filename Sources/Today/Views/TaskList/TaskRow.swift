@@ -98,8 +98,10 @@ struct TaskRow: View {
 
   @FocusState private var titleFocused: Bool
   @State private var hovering = false
-  /// La rangée est atténuée le temps de changer de place après une coche (cf. `toggleCompletion`).
-  @State private var relocating = false
+  /// Compte les coches faites ICI : déclenche l'atténuation du trajet (cf. `toggleCompletion`).
+  /// Un compteur et non un booléen : une coche pendant le trajet relance l'atténuation au lieu de
+  /// se heurter à un état encore armé.
+  @State private var relocations = 0
   /// Numéro de la session d'édition : le focus du titre, posé en fin d'ouverture, ne se pose que si
   /// la session qui l'a demandé est toujours la bonne (fermeture ou réouverture rapide entre-temps).
   @State private var editSession = 0
@@ -258,8 +260,15 @@ struct TaskRow: View {
     // d'autant à gauche pour que la case ne BOUGE PAS au clic — la carte s'ouvre autour d'elle, en
     // débordant seulement de ce qu'elle a gagné en respiration.
     .padding(.leading, isEditing ? taskRowColumn - Self.editInset : taskContentColumn)
-    // La rangée ENTIÈRE s'atténue pendant qu'elle change de place (cf. `toggleCompletion`).
-    .opacity(relocating ? Self.relocatingOpacity : 1)
+    // La rangée ENTIÈRE s'atténue pendant qu'elle change de place (cf. `toggleCompletion`). Des
+    // images clés plutôt qu'un aller et un retour sous deux `withAnimation` séparés d'un minuteur :
+    // un seul propriétaire, qui repart de l'opacité COURANTE si une coche tombe en plein trajet.
+    // `content` est opaque : `TaskRow.body` n'est pas rejoué par image.
+    .keyframeAnimator(initialValue: 1.0, trigger: relocations) { content, opacity in
+      content.opacity(opacity)
+    } keyframes: { _ in
+      Self.relocationFade
+    }
     .contentShape(Rectangle())
     // Survol : révèle le ••• à droite. Clic droit : même menu que le •••, via contentShape ;
     // bascule aussi en édition, via `RightClickObserver` posé par la page (cf. ce type).
@@ -304,12 +313,13 @@ struct TaskRow: View {
     // supprime (annule une création vide). Couvre aussi la fermeture de la tâche — le focus retombe
     // alors à `nil`, ce qui déclenche la vérification sur la dernière sous-tâche éditée.
     .onChange(of: focusedSubtask) { old, _ in deleteIfEmpty(old) }
-    // Tâche cochée : le dépliant se referme tout seul — le détail de ce qui reste à faire n'a plus
-    // d'intérêt une fois la tâche finie. Le rouvrir reste possible d'un clic sur le chevron.
-    // NON retenu, contrairement au clic sur le chevron : c'est une conséquence de la coche, pas une
-    // préférence de repli. Décochée puis relancée, la tâche retrouve l'état que l'on avait CHOISI.
+    // Tâche cochée AILLEURS (capsule, MCP, Rappels, « Terminer la liste ») : le dépliant se referme
+    // aussi. Une coche faite ici l'a déjà refermé dans SA transaction (cf. `toggleCompletion`) — la
+    // garde évite d'en rejouer une seconde, sur une autre courbe.
     .onChange(of: task.isCompleted) { _, done in
-      if done { withAnimation(disclosureFlow) { subtasksExpanded = false } }
+      if done, subtasksExpanded != false {
+        withAnimation(disclosureFlow) { subtasksExpanded = false }
+      }
     }
     .onChange(of: isEditing) { _, editing in
       if editing {
@@ -377,27 +387,38 @@ struct TaskRow: View {
   /// AppKit, qui sautait à l'arrivée pendant que la case glissait (30 octobre 2026) ; on avait
   /// alors remplacé le glissement par un fondu, abandonné une fois la cause corrigée.
   ///
-  /// Garde `relocating` : un second clic pendant le trajet est ignoré, sinon deux séquences
-  /// s'entrelaceraient et la rangée pourrait rester atténuée.
+  /// UNE transaction : le déplacement, le repli des sous-tâches et le départ de l'atténuation.
+  /// C'étaient trois propriétaires — l'atténuation, le déplacement, puis un `onChange` qui repliait
+  /// une image plus tard sur `disclosureFlow` (un ressort) — et un minuteur pour rétablir
+  /// l'opacité. Le repli prend `taskInsert` et non `disclosureFlow` : ce n'est pas un geste de
+  /// dépliant mais une partie du déplacement, et sur deux courbes la rangée se déformait en route.
+  ///
+  /// Aucun clic perdu : un second clic pendant le trajet décoche (ou recoche), la rangée repart
+  /// d'où elle est, l'atténuation reprend de l'opacité courante. L'ancienne garde l'ignorait en
+  /// silence pendant 0,2 s.
+  ///
+  /// Le repli n'est PAS retenu, contrairement au clic sur le chevron : c'est une conséquence de la
+  /// coche, pas une préférence. Décochée puis relancée, la tâche retrouve l'état CHOISI.
   private func toggleCompletion() {
-    guard !relocating else { return }
-    withAnimation(Self.relocateDim) { relocating = true }
     withAnimation(taskInsert) {
       TaskCompletion.toggle(
         task, placement: .relocate, in: modelContext, push: remindersService.pushCompletion)
+      if task.isCompleted { subtasksExpanded = false }
+      relocations += 1
     }
     onCompletionChanged()
-    DispatchQueue.main.asyncAfter(deadline: .now() + Self.relocateRestoreDelay) {
-      withAnimation(Self.relocateRestore) { relocating = false }
-    }
   }
 
-  /// Atténuée tout de suite : c'est elle qui dit « je passe derrière ».
-  private static let relocateDim = Animation.easeOut(duration: 0.08)
-  /// L'opacité revient sur la fin du glissement (`taskInsert`, 0,35 s) : à 0,2 s la rangée est
-  /// presque arrivée, et elle s'y pose pleine.
-  private static let relocateRestoreDelay: TimeInterval = 0.2
-  private static let relocateRestore = Animation.easeOut(duration: 0.15)
+  /// Atténuée tout de suite (« je passe derrière »), puis pleine sur la fin du glissement
+  /// (`taskInsert`, 0,35 s) : à 0,2 s la rangée est presque arrivée, elle s'y pose pleine. Mêmes
+  /// durées que l'aller-retour qu'elle remplace.
+  private static var relocationFade: some Keyframes<Double> {
+    KeyframeTrack {
+      LinearKeyframe(relocatingOpacity, duration: 0.08, timingCurve: .easeOut)
+      LinearKeyframe(relocatingOpacity, duration: 0.12)
+      LinearKeyframe(1, duration: 0.15, timingCurve: .easeOut)
+    }
+  }
   /// Opacité pendant le trajet : assez basse pour que les textes croisés ne se mêlent pas, assez
   /// haute pour qu'on suive la tâche des yeux.
   static let relocatingOpacity = 0.3
