@@ -201,6 +201,55 @@ final class TaskPageReorder {
 
   var isDragging: Bool { !dragged.isEmpty }
 
+  /// L'ATTERRISSAGE : le geste est fini, l'ordre est écrit, mais les lignes tirées ne sont pas
+  /// encore à leur place — elles y glissent, par leur seul décalage (cf. `land()`).
+  struct Landing: Equatable {
+    var offsets: [TaskRowKey: CGSize]
+    /// La ligne qui suivait le curseur : elle garde son ombre et son plan le temps d'atterrir.
+    var lifted: TaskRowKey
+  }
+  private(set) var landing: Landing?
+
+  /// Passe du glissement à l'atterrissage, et rend `false` quand il n'y en a pas (bloc, ligne non
+  /// mesurée) — l'appelant retombe alors sur le relâchement d'un seul tenant.
+  ///
+  /// **Pourquoi pas une seule transaction animée.** Au relâchement, une ligne bougeait par DEUX
+  /// animations censées s'annuler : son décalage revenait à zéro pendant que sa place dans la pile
+  /// changeait d'autant. Filmé à 60 i/s le 4 décembre 2026 au vrai geste souris, elles ne
+  /// s'annulaient pas : la ligne lâchée remontait de ~18 pt vers sa place d'origine avant de
+  /// redescendre à la nouvelle — le « rebond ». Le même code rejoué sans souris ne le faisait pas.
+  ///
+  /// D'où l'inverse : la pile change de place SANS animation, et chaque ligne tirée reçoit le
+  /// décalage qui la laisse exactement où on la voit (sa translation, moins le chemin que la pile
+  /// vient de lui faire faire). Les voisines n'ont rien à recevoir : leur écartement valait déjà
+  /// leur nouvelle place. Puis `settle()`, animé, ramène ces seuls décalages à zéro — une
+  /// animation, plus rien à accorder.
+  ///
+  /// Pas pour un BLOC : il voyage replié et se redéplie en atterrissant, sa place finale n'est pas
+  /// celle du trou.
+  func land() -> Bool {
+    guard blockTargeting == nil, let dragging, let frame = frames[.task(dragging)],
+      let layout = rowLayout(),
+      let top = layout.placeholderTop(frames: frames, draggedTop: frame.minY)
+    else { return false }
+    let travel = CGSize(
+      width: translation.width, height: translation.height - (top - frame.minY))
+    let keys = dragged.map(TaskRowKey.task)
+    let lifted = TaskRowKey.task(dragging)
+    end()
+    landing = Landing(
+      offsets: Dictionary(uniqueKeysWithValues: keys.map { ($0, travel) }), lifted: lifted)
+    bump()
+    return true
+  }
+
+  /// Fin de l'atterrissage : les décalages qui restent reviennent à zéro (à animer par l'appelant).
+  func settle() {
+    guard landing != nil else { return }
+    landing = nil
+    bump()
+  }
+
   /// Cette ligne est-elle celle qu'on TIRE ? Vrai pour la seule ligne qui suit le curseur — pas
   /// pour celles qu'elle emporte, qui restent à leur place et s'estompent (cf. `carries`).
   func isDragging(_ task: TaskItem) -> Bool { dragging == task.persistentModelID }
@@ -299,6 +348,7 @@ final class TaskPageReorder {
   }
 
   func end() {
+    landing = nil
     dragged = []
     translation = .zero
     rows = []
@@ -430,6 +480,7 @@ final class TaskPageReorder {
   }
 
   private func computeOffsets() -> [TaskRowKey: CGSize] {
+    if let landing { return landing.offsets }
     guard let layout = rowLayout() else { return [:] }
     var result = layout.offsets().mapValues { CGSize(width: 0, height: $0) }
     // Tout le groupe suit le curseur, pas seulement la ligne tirée. Une page qui estompe ses

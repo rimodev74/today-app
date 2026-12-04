@@ -452,7 +452,11 @@ struct TaskRowDragLayer: ViewModifier {
     let folding = carried && !grabbed
     let hidden = (grabbed && airborne) || folding || (style == .field && reorder.isDragging)
     let offset = reorder.offsets()[key] ?? .zero
-    let shadowed = grabbed && style == .task
+    // Une ligne qui ATTERRIT (cf. `TaskPageReorder.land`) reste au-dessus des autres et garde son
+    // ombre jusqu'à sa place : les perdre au relâchement la ferait glisser sous ses voisines.
+    let landing = reorder.landing
+    let lifted = grabbed || landing?.lifted == key
+    let shadowed = lifted && style == .task
     let anchor = (lifts && grabbed ? reorder.grabFraction : nil).map { UnitPoint(x: $0.x, y: $0.y) }
     return
       content
@@ -463,7 +467,7 @@ struct TaskRowDragLayer: ViewModifier {
       .opacity(hidden ? 0 : 1)
       .offset(offset)
       .scaleEffect(lifts && grabbed ? 1.03 : 1, anchor: anchor ?? .center)
-      .zIndex(carried ? 1 : 0)
+      .zIndex(carried || landing?.offsets[key] != nil ? 1 : 0)
       .shadow(
         color: .black.opacity(shadowed ? 0.22 : 0), radius: shadowed ? 10 : 0, y: shadowed ? 5 : 0
       )
@@ -543,9 +547,12 @@ struct TaskReorderPlaceholder: ViewModifier {
 /// s'est déjà payée à l'écran :
 ///
 /// - **lire le plan AVANT de désarmer** — il se déduit de l'état du geste, qui n'existe plus après ;
-/// - **une SEULE transaction** pour l'ordre écrit et les décalages remis à zéro. Séparés, ils se
-///   contredisent : la rangée saute à sa nouvelle place instantanément pendant que son décalage
-///   revient à zéro en s'animant depuis l'ancienne, donc elle s'élance à l'opposé avant de revenir.
+/// - **l'ordre écrit et les décalages ne s'animent jamais l'un contre l'autre.** Une ligne
+///   atterrit en deux temps (`TaskPageReorder.land`) : la pile change SANS animation sous des
+///   décalages qui compensent exactement, puis seuls ces décalages s'animent vers zéro. Faire
+///   glisser la pile pendant que le décalage revient — la version d'avant, en une transaction —
+///   rebondissait au vrai geste : la rangée repartait vers son ancienne place avant de revenir.
+///   Un BLOC garde la transaction unique : il se redéplie en atterrissant.
 ///
 /// `write` reçoit l'ordre obtenu ; ce qu'on en persiste appartient à la page (renuméroter un rang,
 /// et sur « Tâches » rattacher la tâche à la liste où elle a atterri).
@@ -567,6 +574,28 @@ func dropTaskDrag(
   let dragged = reorder.draggedTask
   // Lue AVANT de désarmer, comme l'ordre, et pour la même raison.
   let filed = filing.drop(in: lists, context: context)
+  // Le cas courant — une ligne reposée dans la page — atterrit en deux temps (cf.
+  // `TaskPageReorder.land`) : l'ordre s'écrit SANS animation, sous des décalages qui ne laissent
+  // rien bouger à l'écran, puis ces seuls décalages glissent à zéro au tour suivant, une fois la
+  // nouvelle pile rendue. Fait dans la même passe, le glissement partirait de l'ancienne pile.
+  if filed == nil, let ordered {
+    var instant = Transaction()
+    instant.disablesAnimations = true
+    let landed = withTransaction(instant) {
+      guard reorder.land() else { return false }
+      write(ordered)
+      return true
+    }
+    if landed {
+      DispatchQueue.main.async {
+        withAnimation(taskDrop) {
+          reorder.settle()
+          collapse.wrappedValue.reset()
+        }
+      }
+      return
+    }
+  }
   withAnimation(taskDrop) {
     if let filed, let dragged {
       dragged.file(to: filed, in: context)

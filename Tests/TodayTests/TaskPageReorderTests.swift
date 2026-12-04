@@ -355,4 +355,37 @@ final class TaskPageReorderTests: XCTestCase {
     XCTAssertTrue(reorder.offsets().isEmpty)
     XCTAssertNil(reorder.dropped())
   }
+
+  // MARK: L'atterrissage
+
+  /// **Rien ne bouge à l'écran quand l'ordre s'écrit.** « a » (repos 0) tirée de 25 pt se pose
+  /// sous « b » : sa nouvelle place de repos est 20, donc il lui reste 5 pt à parcourir. « b »
+  /// n'a rien à recevoir — son écartement de −20 était déjà sa nouvelle place.
+  func testLandingKeepsTheDraggedRowWhereItIsSeen() {
+    let rows = rows()
+    let reorder = armed(rows, grabbing: 0)
+    reorder.drag(CGSize(width: 0, height: 25))
+    XCTAssertEqual(reorder.dropped()?.map(\.title), ["b", "a", "c"])
+
+    XCTAssertTrue(reorder.land())
+
+    XCTAssertFalse(reorder.isDragging)
+    XCTAssertEqual(
+      reorder.offsets(), [.task(rows[0].persistentModelID): CGSize(width: 0, height: 5)])
+    XCTAssertEqual(reorder.landing?.lifted, .task(rows[0].persistentModelID))
+
+    reorder.settle()
+    XCTAssertNil(reorder.landing)
+    XCTAssertTrue(reorder.offsets().isEmpty)
+  }
+
+  /// Un BLOC se redéplie en atterrissant : sa place finale n'est pas celle du trou, il garde le
+  /// relâchement d'un seul tenant.
+  func testABlockDoesNotLand() {
+    let reorder = armedBlock(blocks())
+    reorder.drag(CGSize(width: 0, height: 45))
+
+    XCTAssertFalse(reorder.land())
+    XCTAssertTrue(reorder.isDragging)
+  }
 }
