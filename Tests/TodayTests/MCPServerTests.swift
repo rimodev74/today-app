@@ -79,11 +79,13 @@ final class MCPServerTests: XCTestCase {
 
   @MainActor
   func testServerAnswersInitializeOverLoopback() async throws {
-    let schema = Schema([Project.self, TodoList.self, TaskItem.self, Subtask.self])
+    let schema = Schema([Area.self, Project.self, TodoList.self, TaskItem.self, Subtask.self])
     let container = try ModelContainer(
       for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
     let server = MCPServer(
-      container: container, effects: MCPEffects(forgetAppleItems: { _ in }, removeCover: { _ in }))
+      container: container,
+      effects: MCPEffects(
+        forgetAppleItems: { _ in }, removeCover: { _ in }, pushCompletion: { _, _ in }))
     server.start(port: 0, key: "secret")
     defer { server.stop() }
     var port: UInt16 = 0
@@ -121,10 +123,11 @@ final class MCPServerTests: XCTestCase {
 
   @MainActor
   func testBusyPortReportsTheRequestedPort() async throws {
-    let schema = Schema([Project.self, TodoList.self, TaskItem.self, Subtask.self])
+    let schema = Schema([Area.self, Project.self, TodoList.self, TaskItem.self, Subtask.self])
     let container = try ModelContainer(
       for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
-    let effects = MCPEffects(forgetAppleItems: { _ in }, removeCover: { _ in })
+    let effects = MCPEffects(
+      forgetAppleItems: { _ in }, removeCover: { _ in }, pushCompletion: { _, _ in })
     let first = MCPServer(container: container, effects: effects)
     first.start(port: 0, key: "k")
     defer { first.stop() }
@@ -148,11 +151,13 @@ final class MCPServerTests: XCTestCase {
 
   @MainActor
   private func listeningServer(timeout: TimeInterval = 10) async throws -> (MCPServer, UInt16) {
-    let schema = Schema([Project.self, TodoList.self, TaskItem.self, Subtask.self])
+    let schema = Schema([Area.self, Project.self, TodoList.self, TaskItem.self, Subtask.self])
     let container = try ModelContainer(
       for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
     let server = MCPServer(
-      container: container, effects: MCPEffects(forgetAppleItems: { _ in }, removeCover: { _ in }),
+      container: container,
+      effects: MCPEffects(
+        forgetAppleItems: { _ in }, removeCover: { _ in }, pushCompletion: { _, _ in }),
       connectionTimeout: timeout)
     server.start(port: 0, key: "k")
     for _ in 0..<100 {

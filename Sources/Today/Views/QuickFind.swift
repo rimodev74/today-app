@@ -75,11 +75,8 @@ struct QuickFindPanel: View {
 
       card.padding(.top, 70)
     }
-    // Échap ferme même quand le focus est dans le champ : un bouton .cancelAction agit au
-    // niveau fenêtre, sans dépendre du premier répondeur (cf. même astuce dans ListPageView).
-    .background {
-      Button("", action: onDismiss).keyboardShortcut(.cancelAction).hidden()
-    }
+    // Échap, où que soit le focus — avant l'édition restée ouverte dessous (cf. `EscapeRouter`).
+    .escapeHandler(.search, isActive: true, perform: onDismiss)
   }
 
   private var card: some View {

@@ -36,7 +36,7 @@ struct PointingHandCursorArea: NSViewRepresentable {
 /// propre hit-test empêchait alors la sélection ET le menu de se déclencher. On observe donc le
 /// clic droit à CÔTÉ, via un moniteur NSEvent (même mécanisme que `TaskKeyMonitor`) qui ne
 /// consomme JAMAIS l'événement (toujours `return event`) et retrouve la ligne visée par géométrie,
-/// dans le même espace de coordonnées (`Self.dragSpace`) que `rowFrames` — sans jamais toucher au
+/// dans le même espace de coordonnées (`taskPageSpace`) que les cadres des lignes — sans jamais toucher au
 /// menu natif, qui continue de s'afficher par son propre mécanisme, intact.
 struct RightClickObserver: NSViewRepresentable {
   var onRightClick: (CGPoint) -> Void
@@ -60,9 +60,9 @@ struct RightClickObserver: NSViewRepresentable {
     coordinator.uninstall()
   }
 
-  /// Origine haut-gauche, comme tous les espaces de coordonnées SwiftUI (dont `Self.dragSpace`) :
+  /// Origine haut-gauche, comme tous les espaces de coordonnées SwiftUI (dont `taskPageSpace`) :
   /// sans ce `isFlipped`, la conversion depuis `event.locationInWindow` (origine bas-gauche AppKit)
-  /// donnerait un point inversé en Y par rapport à `rowFrames`.
+  /// donnerait un point inversé en Y par rapport aux cadres des lignes.
   final class HitTestView: NSView {
     override var isFlipped: Bool { true }
   }
@@ -104,7 +104,7 @@ struct RightClickObserver: NSViewRepresentable {
 /// la page, et jamais la sidebar (hors de cet arbre de vues). Même mécanisme que
 /// `RightClickObserver` : un moniteur NSEvent voit TOUT clic de la fenêtre, ne le consomme JAMAIS
 /// (toujours `return event`, aucun risque de voler un clic destiné à un contrôle), et le convertit
-/// dans le même repère (`Self.dragSpace`) que `rowFrames` pour la comparaison géométrique.
+/// dans le même repère (`taskPageSpace`) que les cadres des lignes pour la comparaison géométrique.
 ///
 /// Deux usages, et ils ne se taisent pas au même moment :
 /// - **la page** (par défaut) reçoit TOUS les clics et tranche elle-même par ses cadres de lignes —
@@ -139,7 +139,7 @@ struct LeftClickOutsideObserver: NSViewRepresentable {
     coordinator.uninstall()
   }
 
-  /// Origine haut-gauche, comme `Self.dragSpace` : cf. `RightClickObserver.HitTestView`.
+  /// Origine haut-gauche, comme `taskPageSpace` : cf. `RightClickObserver.HitTestView`.
   final class HitTestView: NSView {
     override var isFlipped: Bool { true }
   }
@@ -357,19 +357,14 @@ struct ScrollDismissObserver: NSViewRepresentable {
   }
 }
 
-/// Échap referme un panneau révélé dans la page (cf. `PagePanelHost`), où que soit le focus.
+/// LE moniteur d'Échap de la fenêtre principale (posé une fois, par `ContentView`) : il demande à
+/// `EscapeRouter` et ne CONSOMME la touche que si quelque chose s'est fermé.
 ///
-/// Un moniteur et pas un bouton caché `.cancelAction` (l'astuce de `QuickFindPanel`) : la page
-/// d'une liste en pose DÉJÀ un, le temps qu'une carte est ouverte (`ListPageView`), et deux
-/// raccourcis identiques dans la même fenêtre laissent AppKit choisir lequel part. Ici l'ordre est
-/// sûr : un moniteur local voit la touche AVANT toute équivalence clavier, et la CONSOMME — Échap
-/// referme le panneau, et seulement lui ; la carte d'édition qui l'a ouvert reste ouverte, comme
-/// derrière un popover.
-///
-/// `.onExitCommand` ne convient pas non plus : il exige un premier répondeur dans le panneau, et
-/// « Quand » n'en a aucun.
+/// Un moniteur local et pas un bouton caché `.cancelAction` : il voit la touche AVANT toute
+/// équivalence clavier et avant le premier répondeur, quel qu'il soit — « Quand » n'en a aucun, et
+/// deux boutons identiques laissaient AppKit choisir.
 struct EscapeKeyMonitor: NSViewRepresentable {
-  var onEscape: () -> Void
+  var onEscape: () -> Bool
 
   func makeCoordinator() -> Coordinator { Coordinator(onEscape: onEscape) }
 
@@ -392,13 +387,13 @@ struct EscapeKeyMonitor: NSViewRepresentable {
   /// d'événements. L'annotation écrit une contrainte déjà vraie, elle n'en ajoute aucune.
   @MainActor
   final class Coordinator {
-    var onEscape: () -> Void
+    var onEscape: () -> Bool
     /// Sa fenêtre est la seule où il agit : un moniteur local écoute toute l'APPLICATION — Échap
     /// dans la capsule ou dans une alerte ne doit pas refermer le panneau de derrière.
     weak var host: NSView?
     private var monitor: Any?
 
-    init(onEscape: @escaping () -> Void) { self.onEscape = onEscape }
+    init(onEscape: @escaping () -> Bool) { self.onEscape = onEscape }
 
     func install() {
       guard monitor == nil else { return }
@@ -406,8 +401,7 @@ struct EscapeKeyMonitor: NSViewRepresentable {
         guard let self, event.keyCode == 53, let window = self.host?.window,
           event.window === window
         else { return event }
-        self.onEscape()
-        return nil
+        return self.onEscape() ? nil : event
       }
     }
 
@@ -415,5 +409,64 @@ struct EscapeKeyMonitor: NSViewRepresentable {
       if let monitor { NSEvent.removeMonitor(monitor) }
       monitor = nil
     }
+  }
+}
+
+// MARK: - Échap, côté vues
+
+private struct EscapeRouterKey: EnvironmentKey {
+  static let defaultValue: EscapeRouter? = nil
+}
+
+extension EnvironmentValues {
+  /// Posé par `ContentView`. Absent ailleurs (Réglages, capsule) : `escapeHandler` n'y fait rien.
+  var escapeRouter: EscapeRouter? {
+    get { self[EscapeRouterKey.self] }
+    set { self[EscapeRouterKey.self] = newValue }
+  }
+}
+
+extension View {
+  /// Inscrit cette vue auprès de l'arbitre d'Échap (cf. `EscapeRouter`), tant qu'elle est montée.
+  /// `isActive` et `perform` sont relus à chaque rendu : ils ne figent rien.
+  func escapeHandler(
+    _ level: EscapeRouter.Level, isActive: Bool, perform: @escaping () -> Void
+  ) -> some View {
+    background(EscapeHandlerView(level: level, isActive: isActive, action: perform))
+  }
+}
+
+/// L'inscription vit avec une vue AppKit vide : `make` inscrit, `update` rafraîchit, `dismantle`
+/// désinscrit — ce qui s'installe se démonte.
+private struct EscapeHandlerView: NSViewRepresentable {
+  let level: EscapeRouter.Level
+  let isActive: Bool
+  let action: () -> Void
+  @Environment(\.escapeRouter) private var router
+
+  final class Coordinator {
+    var handler: EscapeRouter.Handler?
+    weak var router: EscapeRouter?
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
+  func makeNSView(context: Context) -> NSView {
+    if let router {
+      let handler = EscapeRouter.Handler(level: level, isActive: isActive, action: action)
+      router.register(handler)
+      context.coordinator.handler = handler
+      context.coordinator.router = router
+    }
+    return NSView(frame: .zero)
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {
+    context.coordinator.handler?.isActive = isActive
+    context.coordinator.handler?.action = action
+  }
+
+  static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    if let handler = coordinator.handler { coordinator.router?.unregister(handler) }
   }
 }

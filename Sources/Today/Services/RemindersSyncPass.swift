@@ -1,3 +1,4 @@
+import AppKit
 import EventKit
 import Foundation
 import SwiftData
@@ -77,6 +78,19 @@ final class RemindersSyncPass {
     pending = Task {
       try? await Task.sleep(for: delay)
       guard !Task.isCancelled else { return }
+      // Un glissement en vol — bouton tenu, quel que soit le moteur (une tâche, un bloc d'en-tête,
+      // la sidebar) : la passe se RÉARME au lieu de tourner. Elle relit toutes les tâches liées,
+      // l'instantané Rappels, et peut enregistrer — donc relancer les `@Query` de la page qu'on
+      // est en train de glisser. Mesuré le 3 décembre 2026 (banc rejoué, 150 tâches liées) :
+      // 10 glissements sur 10 la recevaient en plein vol quand un geste venait d'enregistrer, 0
+      // depuis. Sans trou visible au banc — son travail est découpé par ses `await` ; ce qui pèse
+      // est l'enregistrement qu'elle fait quand elle a changé quelque chose (~35 ms d'un bloc).
+      // ponytail: le bouton de la souris dit « un geste est en cours », pas lequel — un glisser
+      // dans une autre app la retarde aussi d'une seconde, sans conséquence.
+      if NSEvent.pressedMouseButtons != 0 {
+        schedule()
+        return
+      }
       let settings = Settings()
       // Rien de lié, rien d'activé : il n'y a RIEN à faire, et l'instantané de `withSyncLock` porte
       // TOUS les rappels du compte. Sans cette sortie, chaque enregistrement (`didSave`, donc chaque

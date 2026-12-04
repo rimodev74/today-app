@@ -621,17 +621,18 @@ final class RemindersService {
   }
 
   /// Pousse la complétion d'une tâche vers son rappel (app → Rappels), en miroir du retour
-  /// `completionStates`. No-op si la tâche n'est pas liée ou si l'accès n'est pas accordé.
-  /// Silencieux : cocher une tâche ne doit jamais lever d'alerte. Sans ce push, le retour
-  /// Rappels → app relit un rappel resté coché et ré-écrase le décochage local.
+  /// `completionStates` — le `push` de `TaskCompletion`, seul appelant. No-op si l'accès n'est pas
+  /// accordé. Silencieux : cocher une tâche ne doit jamais lever d'alerte. Sans ce push, le retour
+  /// Rappels → app relit l'état d'avant et défait la coche locale.
   ///
-  /// Lue et mise dans la FILE sans attendre (aucune demande d'accès, qui suspendrait) : deux coches
-  /// rapides partent dans l'ordre, et `withSyncLock` vide la file avant de prendre son instantané
-  /// — une passe ne relit donc jamais un rappel d'avant la coche. Partie en `Task.detached` hors
-  /// file, l'écriture pouvait arriver APRÈS l'instantané, et la passe recochait la tâche à l'envers.
-  func pushCompletion(for task: TaskItem) async {
-    guard let id = task.reminderIdentifier, authorizationStatus == .fullAccess else { return }
-    writeCompletion(task.isCompleted, identifier: id)
+  /// SYNCHRONE et mise dans la FILE sans attendre (aucune demande d'accès, qui suspendrait) : deux
+  /// coches rapides partent dans l'ordre, et `withSyncLock` vide la file avant de prendre son
+  /// instantané — une passe ne relit donc jamais un rappel d'avant la coche. Partie en
+  /// `Task.detached` hors file, l'écriture pouvait arriver APRÈS l'instantané, et la passe recochait
+  /// la tâche à l'envers.
+  func pushCompletion(_ completed: Bool, identifier: String) {
+    guard authorizationStatus == .fullAccess else { return }
+    writeCompletion(completed, identifier: identifier)
   }
 
   // MARK: Pont continu avec l'app Rappels — les FAITS dont la synchro a besoin

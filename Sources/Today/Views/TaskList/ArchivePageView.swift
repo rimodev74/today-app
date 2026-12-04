@@ -101,8 +101,10 @@ struct ArchivePageView: View {
 
   /// Décocher rend la tâche à sa liste, à sa place : l'archivage ne l'avait jamais déplacée.
   private func restore(_ task: TaskItem) {
-    withAnimation(taskInsert) { task.toggleCompletion() }
-    Task { await remindersService.pushCompletion(for: task) }
+    withAnimation(taskInsert) {
+      TaskCompletion.toggle(
+        task, placement: .inPlace, in: modelContext, push: remindersService.pushCompletion)
+    }
   }
 
   private func delete(_ task: TaskItem) {

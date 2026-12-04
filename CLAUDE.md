@@ -1,7 +1,7 @@
 # Today
 
 Clone natif macOS de Things (Cultured Code). SwiftPM (pas de `.xcodeproj`), SwiftUI + SwiftData,
-~12 400 lignes dans `Sources/Today/` (+ ~2 670 de tests). Le produit s'appelle **Today** ;
+~28 000 lignes dans `Sources/Today/` (+ ~9 000 de tests). Le produit s'appelle **Today** ;
 « ThingsClone » ne survit que dans le nom de `ThingsCloneApp.swift`.
 
 - Scope, décisions produit et découpage : `ROADMAP.md`.
@@ -38,8 +38,9 @@ en-tête AVANT d'écrire.
 | `Models/Reorder.swift`                                   | l'arithmétique du glissement : repli, écartement, trou, ordre obtenu         |
 | `Models/TaskFocus.swift`                                 | quelle ligne est sélectionnée, laquelle est en édition                       |
 | `Models/TaskPageRows.swift` (`TaskPageBlock`)            | ce qu'une page affiche : des pans de lignes, visibles ou repliés             |
-| `Models/TaskPageReorder.swift`                           | l'état d'un glissement : cadres, séquence figée, décalages, ordre obtenu     |
-| `Models/ListDragMotion.swift`                            | ce qu'un glissement de LISTE change par image, hors du corps de la page      |
+| `Models/TaskPageReorder.swift`                           | l'état d'un glissement — des CINQ pages, blocs d'en-tête et champs compris   |
+| `Models/TaskCompletion.swift`                            | LA coche : bascule, rang, envoi vers Rappels, enregistrement — 7 sites       |
+| `Models/ModelContext+Edits.swift` (`saveWhenSettled`)    | la politique d'enregistrement : un geste écrit quand il est retombé          |
 | `Models/SidebarDragMotion.swift`                         | ce qu'un glissement de la SIDEBAR change par image, hors de son corps        |
 | `Models/SidebarDrop.swift`                               | lâcher une tâche sur la barre latérale + `TaskItem.move(to:)`                |
 | `Models/TodayPage.swift`, `AllTasksPage`, `UpcomingPage`, `ArchivePage` | ce que chaque page intelligente présente                       |
@@ -47,6 +48,7 @@ en-tête AVANT d'écrire.
 | `Models/TodaySchema.swift` + `Tests/…/DeployedSchemaSnapshot.swift` | la forme des données, écrite deux fois et confrontée à chaque test |
 | `Services/StoreBackup.swift`                             | copie la base AVANT de l'ouvrir, quand la forme des modèles a changé         |
 | `TodayApp.openStore`                                     | l'unique façon d'ouvrir un store                                             |
+| `Models/EscapeRouter.swift`                              | Échap dans la fenêtre : un moniteur, un ordre (panneau, recherche, champ, édition) |
 | `Views/Theme.swift`                                      | le verre, la couleur de chaque page, les voiles et les surfaces de ligne      |
 
 Toutes existent parce que la même logique vivait en double dans des vues. Ce que chacune a remplacé,
@@ -58,8 +60,8 @@ Les CINQ pages (`ListPageView`, `TodayPageView`, `AllTasksPageView`, `UpcomingPa
 `ArchivePageView`) passent par le même socle. Une sixième s'y branche sans une ligne de plus :
 
 1. un `@State TaskFocus` pour la sélection, et `.rowPressGesture` sur chaque ligne — un geste UNIQUE
-   qui sélectionne, renomme et glisse (`ListPageView` a le sien, plus riche : il emmène aussi les
-   blocs d'en-tête). Surtout pas deux gestes séparés : dès qu'une vue porte un tap double, AppKit
+   qui sélectionne, renomme et glisse (les cinq pages, blocs d'en-tête compris : il n'y a plus
+   qu'un moteur — `taskRowDragLayer(_:key:style:airborne:lifts:)`). Surtout pas deux gestes séparés : dès qu'une vue porte un tap double, AppKit
    retient le tap simple le temps de la fenêtre de double-clic ;
 2. `.measureTaskRow(task)` sur chaque ligne — sans ça la page reste aveugle : le clic dans le vide ne
    peut pas savoir qu'il est dans le vide, et rien ne peut se glisser ;
@@ -70,7 +72,8 @@ Les CINQ pages (`ListPageView`, `TodayPageView`, `AllTasksPageView`, `UpcomingPa
    relâchement.
 
 Ce qui reste à la page, et à elle seule, c'est ce qu'elle ÉCRIT au relâchement — un rang sur
-« Aujourd'hui », un rang plus un rattachement sur « Tâches » (`AllTasksPage.applyDrop`). C'est la
+« Aujourd'hui », un rang plus un rattachement sur « Tâches » (`TaskItem.file(to:in:)` dans `dropTaskDrag`), un
+rang sur une liste (`TodoList.renumber`), son bloc d'en-tête compris. C'est la
 frontière posée en tête de `Reorder.swift` : l'arithmétique est commune, la règle métier ne l'est pas.
 
 **Deux axes d'ordre, et ils ne se mélangent pas.** `TaskItem.sortIndex` est attribué PAR LISTE : sur
@@ -107,7 +110,7 @@ AVANT la première ligne de code — sinon on rachète un défaut déjà payé.
   réécrit 120 fois par seconde invalide un corps qui construit toutes ses rangées ; c'est la cause
   exacte du glisser saccadé, et **la raison pour laquelle il REVENAIT à chaque fonctionnalité** —
   tout ce qu'on ajoute à la page ou à `TaskRow` tombe sinon dans le chemin de l'image. La règle :
-  un état observé (`TaskPageReorder`, `ListDragMotion`), ÉCRIT par le geste, LU par les seuls
+  un état observé (`TaskPageReorder`, `SidebarDragMotion`), ÉCRIT par le geste, LU par les seuls
   modificateurs qui l'appliquent. Dans un `ViewModifier`, `content` est opaque : `TaskRow.body`
   n'est pas rejoué. Mesuré : 43,7 ms par image contre ~3. → `PIEGES.md` § Layout.
 - **Une propriété dérivée d'un état observé partagé se STOCKE, elle ne se calcule pas.** Calculée,
@@ -193,7 +196,11 @@ AVANT la première ligne de code — sinon on rachète un défaut déjà payé.
   Compter avant d'y toucher : `sqlite3 default.store "select count(*) from ZTASKITEM;"`.
 - **EventKit s'écrit APRÈS SwiftData, jamais pendant** : lire les identifiants → supprimer et
   enregistrer → effacer les rappels. **Et seulement si l'enregistrement a RÉUSSI** — sinon
-  `runAfterNextSave`. Jamais `rollback()` sur le contexte de l'interface : mesuré, il fait tomber
+  `runAfterNextSave`. Seule exception, la COCHE : elle part tout de suite vers Rappels et
+  s'enregistre en fin de geste — attendre rouvrait la coche défaite (cf. `TaskCompletion`).
+- **Un geste qui écrit enregistre quand il est retombé** : `saveWhenSettled()`, jamais
+  l'autosave, jamais dans son animation. Synchrone seulement quand l'appelant en dépend
+  (insertion, suppression, MCP). → en-tête de `ModelContext+Edits.swift`. Jamais `rollback()` sur le contexte de l'interface : mesuré, il fait tomber
   SwiftData après une cascade et laisse un état incohérent sinon (→ `PIEGES.md` § SwiftData).
 - **Rien d'Apple ne s'efface sans PREUVES** (`VanishEvidence`) : vu vivant dans la session, absent
   ≥ 120 s ET sur ≥ 3 passes, hors de toute disparition en masse. Ne jamais raccourcir ces seuils
@@ -224,6 +231,8 @@ Une demande qui exige l'un de ces points ne s'implémente pas en l'état :
 - lire la translation d'un glissement (ou ce qui en découle) depuis le corps d'une page ;
 - lire un compteur de `@Model` par rangée « juste pour cette fois » ;
 - présenter un popover depuis un item de menu ;
+- traiter Échap autrement que par `.escapeHandler` (bouton caché `.cancelAction`, `onExitCommand`,
+  moniteur à part) dans la fenêtre principale ;
 - poser un `.animation(value:)` sur une rangée dont la page pilote déjà l'état ;
 - appeler un service système en synchrone depuis une vue ;
 - rétablir l'inventaire par sections sur « Tâches » (et avec lui le glisser entre sections).
@@ -400,6 +409,11 @@ capsule de saisie rapide hors app, et les quatre pages intelligentes — **Tâch
   où l'on PARCOURT et où l'on RANGE (`Project.activeLists`, les « Déplacer vers… », les destinations
   de la capsule) mais reste là où on la NOMME ou la CHERCHE (`#Nom`, raccourcis, recherche) — les
   Réglages réconcilient un raccourci par PRÉFIXE, lui retirer un nom le ferait changer de cible.
+- **Les zones** (`Area`, schéma 9.0.0) regroupent des projets — l'agence au-dessus de ses clients.
+  UN niveau, jamais un arbre : ni tâche ni sous-zone dedans. En-tête repliable dans la sidebar (clic
+  droit d'un projet ▸ Zone ▸ …, ou glisser le projet sous l'en-tête), une section par zone dans
+  « Projets ». `AreaGrouping` porte l'ordre, que `SidebarView.physicalRows` DOIT suivre. Supprimer
+  une zone rend ses projets à la racine (`.nullify`).
 - **Le glisser** existe sur une liste, « Aujourd'hui » et « Tâches ». « À venir » et « Archives »
   n'en ont pas : elles sont ordonnées par une date. La page d'un PROJET non plus — ses lignes de
   tâches rattachées suivent l'ordre de « Tâches », où l'on réordonne.

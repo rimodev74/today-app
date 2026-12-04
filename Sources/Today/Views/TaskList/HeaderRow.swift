@@ -16,9 +16,14 @@ struct HeaderRow: View {
   @Bindable var task: TaskItem
   let isSelected: Bool
   let isEditing: Bool
-  let isDragging: Bool
+  /// Le glissement de la page, lu ICI et pas par la page : seule cette rangée a besoin de savoir
+  /// qu'elle est tirée, et `TaskPageReorder` ne doit jamais être lu depuis le corps d'une page. Ce
+  /// qu'elle en lit (`dragged`) ne change qu'à l'empoignade et au lâcher, jamais par image.
+  let reorder: TaskPageReorder
+
+  private var isDragging: Bool { reorder.isDragging(task) }
   /// Nombre réel de tâches rattachées, connu seulement pendant le drag (0 sinon).
-  let attachedTaskCount: Int
+  private var attachedTaskCount: Int { isDragging ? reorder.dragged.count - 1 : 0 }
   /// Autres listes où déplacer l'en-tête (et son bloc). Vide ⇒ entrée de menu désactivée.
   let moveTargets: [TodoList]
   var onEndEditing: () -> Void
@@ -172,7 +177,7 @@ struct HeaderRow: View {
     // Échap referme la palette : sans lui, l'ouvrir par erreur oblige à choisir une couleur pour
     // s'en sortir (« Par défaut » en est une). Les deux autres sorties sont le choix lui-même et un
     // second passage par ▸ *Couleur…*, qui bascule.
-    .onExitCommand { if pickingColor { closePalette() } }
+    .escapeHandler(.field, isActive: pickingColor, perform: closePalette)
   }
 
   /// Ouvrir et fermer passent par la MUTATION enveloppée, jamais par un `.animation(value:)` posé

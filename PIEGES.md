@@ -347,10 +347,34 @@ mesurés : le calque d'un contenu SwiftUI est RETOURNÉ (`contentsAreFlipped()`)
 l'envers sans retourner le contexte ; et l'icône de la barre des menus est une fenêtre visible pour
 AppKit — ne figer que les fenêtres qui peuvent devenir clés.
 
-### Le journal système ne remonte rien de ce process
+### Icône du Dock masquée : la fenêtre s'ouvrait DERRIÈRE l'app d'avant
 
-`log show --predicate 'process == "Today"'` rend 0 ligne, y compris pour un `NSLog` que le binaire
-exécute vraiment. Tracer un geste passe par un fichier plat — l'app n'a aucun entitlement de
+« Après une mise à jour, Today se ferme et ne se rouvre pas. » Faux : Sparkle la relançait. Le
+journal du 1ᵉʳ décembre 2026 le dit à la milliseconde — `Updater` envoie le `quit` (16:09:08.636),
+relance par LaunchServices (`.714`), le nouveau process passe au premier plan (`SETFRONT`, `.913`)…
+et le RE-PERD 34 ms plus tard au profit de l'app d'avant. Puis rien jusqu'à ce que l'utilisateur la
+rappelle par Raycast, 21 s après.
+
+Ces 34 ms sont `DockIcon.apply()` dans `TodayApp.init` : passer en `.accessory` désactive l'app, de
+façon ASYNCHRONE. L'`activate(ignoringOtherApps:)` qui suit arrive avant la perte et ne sert à rien ;
+le différer d'un tour de boucle non plus (mesuré). La fenêtre s'ouvre donc derrière, et une app
+`.accessory` n'a ni Dock ni ⌘⇥ : rien ne la montre. Ça vaut pour TOUT lancement, Raycast ou Finder
+compris — la mise à jour n'est que le seul moment où l'on attend la fenêtre sans l'avoir demandée.
+Mesuré sur TodayDev : masquée, 4 lancements sur 4 derrière ; visible, au premier plan.
+
+L'activation qui tient est celle qui arrive APRÈS la perte : au montage de la fenêtre principale
+(`WindowConfigurator`), 4 sur 4 au premier plan. Rejeté : `LSUIElement` dans l'`Info.plist` avec
+passage en `.regular` pour ceux qui gardent l'icône — le chemin par défaut paierait pour le rare.
+
+Pour relire un tel lancement : `log show` sur `launchservicesd` et `eventMessage CONTAINS
+"SETFRONT"` donne, pour chaque passage au premier plan, le pid gagnant et le perdant.
+
+### Le journal système ne remonte rien de ce que l'app écrit
+
+`log show --predicate 'process == "Today"'` ne rend pas un `NSLog` que le binaire exécute vraiment.
+Il rend en revanche ce que les frameworks d'Apple écrivent pour ce process (AppKit, LaunchServices,
+XPC — y compris `--info --debug` sur les dernières minutes) : c'est ce qui a démontré la relance
+ci-dessus. Tracer un geste de l'app passe par un fichier plat — l'app n'a aucun entitlement de
 sandbox, `/tmp` lui est ouvert. Pour un `print`, poser `setvbuf(stdout, nil, _IONBF, 0)` : sinon la
 sortie reste dans le tampon et on croit que rien ne s'exécute.
 
@@ -427,6 +451,31 @@ avant), soit ~6,6 ms → ~4,9 ms par image. Il y a de nouveau de la marge sous l
 Pour diagnostiquer un rendu de trop : `Self._printChanges()` dit QUELLE dépendance a bougé, ce qu'un
 `sample` ne dira jamais. Pour déclencher un geste sans souris, un `.task` temporaire piloté par une
 variable d'environnement vaut mieux qu'un clic simulé.
+
+### Un enregistrement coûte ~35 ms — et `sample` attaché le montre dix fois plus cher
+
+(3 décembre 2026, banc rejoué sur TodayDev, 172 tâches dont 150 liées à des rappels factices.)
+Sonde sans glissement : un titre modifié puis enregistré bloque le fil principal **31 à 37 ms**,
+d'un seul tenant, ~30 ms après le `save()` — refetch des `@Query`, corps de « Aujourd'hui » et
+décompte de la sidebar. Sans enregistrement, rien au-dessus de 30 ms.
+
+Le même banc, `sample` attaché, montrait trois paquets de 100 à 300 ms et des glissements à
+20–60 ms par image : **l'échantillonneur à 1 ms gonflait tout d'un facteur dix**, et une première
+série de conclusions (« enregistrer en fin d'édition fait sauter la première image du glissement
+suivant ») est tombée à la re-mesure. Règle : `sample` pour savoir OÙ part le temps ; les
+durées d'image se mesurent sans lui.
+
+Ce qui en a découlé (`ModelContext.saveWhenSettled`) : ni l'autosave (toutes les ~10 s au banc,
+n'importe où — en plein glissement compris), ni l'enregistrement IMMÉDIAT, qui tombait dans
+l'animation : dans une coche, ses ~35 ms alourdissaient les trois premières images (1ʳᵉ image
+65 ms de médiane contre 49 sans). Différé de 0,4 s, il tombe après l'animation (1ʳᵉ image 46 ms,
+bloc de ~25 ms à 0,47 s, fenêtre immobile).
+
+Et la passe Rappels, qui part 1 s après un enregistrement, tombait en plein glissement 10 fois
+sur 10 dès qu'un geste venait d'écrire. Elle se réarme désormais tant qu'un bouton est tenu
+(0 sur 10). Au banc, ça ne se voyait PAS dans les images (2,8 à 3,6 ms, trou max 9 à 24 ms, dans
+les deux cas) : son travail est découpé par ses `await`. Ce qu'on retire du glissement, c'est
+l'enregistrement qu'elle fait quand elle a changé quelque chose.
 
 ### Lire une propriété d'un `@Model` n'est PAS un accès mémoire
 
@@ -793,7 +842,8 @@ ce qu'on ajoute à une page ou à `TaskRow` tombe dans le chemin de l'image, et 
 sans que rien de « la liste des cinq » n'ait été violé.
 
 La cure est la même des deux côtés de l'app, avec deux types observés (`TaskPageReorder` pour le
-moteur partagé, `ListDragMotion` pour celui de la page d'une liste) : **la page ÉCRIT depuis le
+moteur partagé, `ListDragMotion` pour celui de la page d'une liste — fondu dans le premier le
+3 décembre 2026) : **la page ÉCRIT depuis le
 geste, elle ne LIT jamais depuis son `body`.** Seuls deux modificateurs lisent — celui qui décale
 une rangée, celui qui dessine le trou — et dans un `ViewModifier`, `content` est un jeton opaque :
 `TaskRow.body` n'est pas rejoué. Un cache par numéro de révision garde une seule mise en page par

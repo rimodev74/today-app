@@ -167,6 +167,13 @@ struct WindowConfigurator: NSViewRepresentable {
       guard !coordinator.isDismantled, let window = view.window else { return }
       configure(window)
       MainWindow.current = window
+      // Icône du Dock masquée, l'app perd au LANCEMENT le premier plan que LaunchServices lui donne :
+      // passer en `.accessory` (`DockIcon.apply`, depuis `TodayApp.init`) la désactive ~30 ms plus
+      // tard. Sa fenêtre s'ouvrait alors DERRIÈRE l'app d'avant, et sans Dock ni ⌘⇥ rien ne la
+      // montrait — c'était « la mise à jour ne relance pas Today » : Sparkle la relançait, invisible.
+      // Ici, la fenêtre est montée et la perte a eu lieu : l'activation tient. Mesuré sur 4 lancements
+      // masqués, 0 au premier plan avant, tous après. → `PIEGES.md` § Fenêtres.
+      if DockIcon.isHidden { NSApp.activate(ignoringOtherApps: true) }
       // AppKit assigne par défaut un "premier répondeur" initial au 1er champ de texte
       // focalisable rencontré (ici, un champ « Nouvelle tâche » ou le titre de page) — SANS
       // qu'aucune interaction réelle ne l'ait demandé. Résultat : `firstResponder` pointe déjà un

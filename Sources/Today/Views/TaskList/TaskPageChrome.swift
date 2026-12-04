@@ -60,9 +60,17 @@ func insertTaskUnderSelection(
     }
     context.insertAndSave(task)
   }
-  let id = task.persistentModelID
+  editOnNextTick(task.persistentModelID, focus: focus)
+}
+
+/// Ouvre l'édition d'une ligne qui vient d'être créée — au tour de boucle SUIVANT, quand elle existe
+/// dans l'arbre de vues — et seulement si rien n'a touché au focus entre-temps (cf.
+/// `TaskFocus.requestEdit`). Le seul chemin pour les trois créations qui ouvrent leur carte.
+@MainActor
+func editOnNextTick(_ id: PersistentIdentifier, focus: Binding<TaskFocus>) {
+  focus.wrappedValue.requestEdit(id: id)
   DispatchQueue.main.async {
-    withAnimation(taskFlow) { focus.wrappedValue.edit(id: id) }
+    withAnimation(taskFlow) { _ = focus.wrappedValue.applyPendingEdit(id: id) }
   }
 }
 
@@ -159,6 +167,11 @@ let disclosureFlow = Animation.snappy(duration: 0.2)
 /// décalages à zéro au relâchement. Une seule valeur pour les deux, et pour toutes les pages —
 /// deux courbes différentes se verraient au passage d'un onglet à l'autre.
 let taskDrop = Animation.snappy(duration: 0.22)
+/// L'empoignade d'une ligne qui se SOULÈVE (page d'une liste) : soulevé, ombre, repli d'un bloc et
+/// effacement des champs partent ensemble sur elle. Ils avaient chacun la leur (0,15 s, 0,2 s,
+/// 0,15 s), sous trois `.animation(value:)` — et le lâcher en appliquait une quatrième. Au lâcher,
+/// tout revient sur `taskDrop`, dans la transaction de `dropTaskDrag`.
+let taskLift = Animation.easeOut(duration: 0.15)
 
 /// Le repli des sous-tâches le temps d'un glissement (cf. `TaskRow.collapsedForDrag`).
 ///
@@ -259,8 +272,8 @@ struct RowPressGesture: ViewModifier {
       // bouge, donc la translation lue change, donc la rangée rebouge. À l'écran, ça tremble et on
       // n'arrive plus à poser la ligne où on veut.
       //
-      // `ListPageView` mesure depuis toujours dans son propre repère fixe (`dragSpace`), et c'est
-      // exactement pour ça que son glisser est net.
+      // `ListPageView` redéclare ce repère sur sa pile intérieure : le même nom, mais fixe au
+      // défilement.
       DragGesture(minimumDistance: 0, coordinateSpace: .named(taskPageSpace))
         .onChanged { value in
           if !pressing {
@@ -361,11 +374,16 @@ extension View {
   /// À poser sur CHAQUE ligne d'une page qui utilise `taskPageBase`. Sans elle, la page garde son
   /// clavier mais reste aveugle : le clic dans le vide ne peut pas savoir qu'il est dans le vide.
   func measureTaskRow(_ task: TaskItem) -> some View {
+    measureTaskRow(key: .task(task.persistentModelID))
+  }
+
+  /// La même mesure pour une ligne qui n'est pas une tâche (le champ « Nouvelle tâche » d'un bloc).
+  func measureTaskRow(key: TaskRowKey) -> some View {
     background {
       GeometryReader { proxy in
         Color.clear.preference(
           key: TaskRowFrameKey.self,
-          value: [.task(task.persistentModelID): proxy.frame(in: .named(taskPageSpace))])
+          value: [key: proxy.frame(in: .named(taskPageSpace))])
       }
     }
   }
@@ -389,34 +407,71 @@ extension View {
   func taskRowDragLayer(
     _ reorder: TaskPageReorder, task: TaskItem, airborne: Bool
   ) -> some View {
-    modifier(TaskRowDragLayer(reorder: reorder, task: task, airborne: airborne))
+    taskRowDragLayer(
+      reorder, key: .task(task.persistentModelID), style: .task, airborne: airborne,
+      lifts: false)
+  }
+
+  /// La forme complète, pour une page qui intercale des en-têtes et des champs (la page d'une liste).
+  /// `style` et `lifts` viennent de la page, une fois par rendu : lus ici, ils traverseraient
+  /// SwiftData à chaque image du geste.
+  func taskRowDragLayer(
+    _ reorder: TaskPageReorder, key: TaskRowKey, style: TaskRowDragStyle, airborne: Bool,
+    lifts: Bool
+  ) -> some View {
+    modifier(
+      TaskRowDragLayer(reorder: reorder, key: key, style: style, airborne: airborne, lifts: lifts))
   }
 }
 
-/// Cf. `View.taskRowDragLayer(_:task:airborne:)`.
+/// Ce qu'est une ligne pour le glissement.
+/// - `.task` : suit le curseur, porte une ombre, se range dans la sidebar ;
+/// - `.header` : emmène son bloc (ses passagères s'effacent), sans ombre globale — sa pile en porte
+///   (`HeaderRow`) — et ne se range pas dans la sidebar : *Déplacer vers…* est son chemin ;
+/// - `.field` : le champ « Nouvelle tâche » d'un bloc, masqué pendant tout glissement, mais monté
+///   et décalé comme une ligne — retiré, sa hauteur fausserait le trou.
+enum TaskRowDragStyle { case task, header, field }
+
+/// Cf. `View.taskRowDragLayer(_:key:style:airborne:lifts:)`.
 struct TaskRowDragLayer: ViewModifier {
   let reorder: TaskPageReorder
-  let task: TaskItem
+  let key: TaskRowKey
+  let style: TaskRowDragStyle
   let airborne: Bool
+  /// La ligne tirée se soulève (1,03×), autour du point empoigné. Seule la page d'une liste le fait.
+  let lifts: Bool
 
   /// Le décalage se lit ICI, dans le corps du modificateur — **jamais dans celui de la page**.
   /// C'est toute la différence entre un glisser à 23 Hz et un glisser fluide : le corps d'une page
   /// construit ses 22 rangées, celui-ci n'applique qu'un `.offset`. `content` est un jeton opaque,
   /// donc `TaskRow.body` n'est pas rejoué (cf. l'en-tête de `TaskPageReorder`).
   func body(content: Content) -> some View {
-    let lifted = reorder.isDragging(task)
-    let offset = reorder.offset(of: task)
+    let grabbed = reorder.isGrabbed(key)
+    let carried = reorder.carries(key)
+    // Une passagère d'un bloc tiré : elle se replie dans son en-tête (cf. `BlockTargeting`).
+    let folding = carried && !grabbed
+    let hidden = (grabbed && airborne) || folding || (style == .field && reorder.isDragging)
+    let offset = reorder.offsets()[key] ?? .zero
+    // Une ligne qui ATTERRIT (cf. `TaskPageReorder.land`) reste au-dessus des autres et garde son
+    // ombre jusqu'à sa place : les perdre au relâchement la ferait glisser sous ses voisines.
+    let landing = reorder.landing
+    let lifted = grabbed || landing?.lifted == key
+    let shadowed = lifted && style == .task
+    let anchor = (lifts && grabbed ? reorder.grabFraction : nil).map { UnitPoint(x: $0.x, y: $0.y) }
     return
       content
       // AVANT le décalage, et c'est tout le sujet : voir `publishTaskDrag`.
-      .publishTaskDrag(lifted: lifted)
+      .publishTaskDrag(lifted: grabbed && style == .task)
       // `opacity` et pas un retrait de l'arbre : une rangée démontée ne publierait plus son cadre,
       // donc le calque perdrait sa position à l'instant même où il en prend la relève.
-      .opacity(lifted && airborne ? 0 : 1)
+      .opacity(hidden ? 0 : 1)
       .offset(offset)
-      .zIndex(lifted ? 1 : 0)
-      .shadow(color: .black.opacity(lifted ? 0.22 : 0), radius: lifted ? 10 : 0, y: lifted ? 5 : 0)
-      .animation(lifted ? nil : taskDrop, value: offset)
+      .scaleEffect(lifts && grabbed ? 1.03 : 1, anchor: anchor ?? .center)
+      .zIndex(carried || landing?.offsets[key] != nil ? 1 : 0)
+      .shadow(
+        color: .black.opacity(shadowed ? 0.22 : 0), radius: shadowed ? 10 : 0, y: shadowed ? 5 : 0
+      )
+      .animation(grabbed ? nil : taskDrop, value: offset)
   }
 }
 
@@ -492,9 +547,12 @@ struct TaskReorderPlaceholder: ViewModifier {
 /// s'est déjà payée à l'écran :
 ///
 /// - **lire le plan AVANT de désarmer** — il se déduit de l'état du geste, qui n'existe plus après ;
-/// - **une SEULE transaction** pour l'ordre écrit et les décalages remis à zéro. Séparés, ils se
-///   contredisent : la rangée saute à sa nouvelle place instantanément pendant que son décalage
-///   revient à zéro en s'animant depuis l'ancienne, donc elle s'élance à l'opposé avant de revenir.
+/// - **l'ordre écrit et les décalages ne s'animent jamais l'un contre l'autre.** Une ligne
+///   atterrit en deux temps (`TaskPageReorder.land`) : la pile change SANS animation sous des
+///   décalages qui compensent exactement, puis seuls ces décalages s'animent vers zéro. Faire
+///   glisser la pile pendant que le décalage revient — la version d'avant, en une transaction —
+///   rebondissait au vrai geste : la rangée repartait vers son ancienne place avant de revenir.
+///   Un BLOC garde la transaction unique : il se redéplie en atterrissant.
 ///
 /// `write` reçoit l'ordre obtenu ; ce qu'on en persiste appartient à la page (renuméroter un rang,
 /// et sur « Tâches » rattacher la tâche à la liste où elle a atterri).
@@ -516,10 +574,32 @@ func dropTaskDrag(
   let dragged = reorder.draggedTask
   // Lue AVANT de désarmer, comme l'ordre, et pour la même raison.
   let filed = filing.drop(in: lists, context: context)
+  // Le cas courant — une ligne reposée dans la page — atterrit en deux temps (cf.
+  // `TaskPageReorder.land`) : l'ordre s'écrit SANS animation, sous des décalages qui ne laissent
+  // rien bouger à l'écran, puis ces seuls décalages glissent à zéro au tour suivant, une fois la
+  // nouvelle pile rendue. Fait dans la même passe, le glissement partirait de l'ancienne pile.
+  if filed == nil, let ordered {
+    var instant = Transaction()
+    instant.disablesAnimations = true
+    let landed = withTransaction(instant) {
+      guard reorder.land() else { return false }
+      write(ordered)
+      return true
+    }
+    if landed {
+      DispatchQueue.main.async {
+        withAnimation(taskDrop) {
+          reorder.settle()
+          collapse.wrappedValue.reset()
+        }
+      }
+      return
+    }
+  }
   withAnimation(taskDrop) {
     if let filed, let dragged {
       dragged.file(to: filed, in: context)
-      try? context.save()
+      context.saveWhenSettled()
     } else if let ordered {
       write(ordered)
     }
@@ -563,6 +643,7 @@ func reopenAfterDrag(_ collapse: Binding<TaskDragCollapse>) {
 /// reste inerte plutôt que de relâcher la sélection au moindre clic, faute de savoir où sont les
 /// lignes.
 struct TaskPageBase: ViewModifier {
+  @Environment(\.modelContext) private var modelContext
   @Binding var focus: TaskFocus
   /// Les pans que la page AFFICHE, dans l'ordre où elle les rend — pas un ordre de lignes recopié
   /// à la main (cf. `TaskPageBlock`, qui dit pourquoi la nuance a coûté cher). L'aplatissement est
@@ -650,7 +731,7 @@ struct TaskPageBase: ViewModifier {
       //
       // ponytail: les cadres suivent donc le défilement et sont republiés en défilant. Coût réel
       // mesurable seulement si une page devient longue ; le jour où ça se sent, mesurer dans le
-      // repère du CONTENU (invariant au défilement, cf. `ListPageView.dragSpace`) et convertir le
+      // repère du CONTENU (invariant au défilement, comme le fait `ListPageView`) et convertir le
       // point du clic.
       .coordinateSpace(name: taskPageSpace)
       .onPreferenceChange(TaskRowFrameKey.self) { frames in
@@ -688,18 +769,31 @@ struct TaskPageBase: ViewModifier {
       //
       // On regarde ce qui n'est PLUS édité (`previous`) : la tâche existe encore à cet instant,
       // c'est justement ce qui permet de la lire avant de trancher.
+      //
+      // Et toute AUTRE fin d'édition enregistre, au même endroit et pour la même raison : c'est la
+      // fin du geste « éditer » (titre, notes, sous-tâches), et la laisser à l'autosave le faisait
+      // tomber 0 à 20 s plus tard, au milieu du geste suivant (cf. `ModelContext+Edits`).
       .onChange(of: focus.editing) { previous, _ in
-        guard let previous,
-          let abandoned = rows.first(where: { $0.persistentModelID == previous }),
+        guard let previous else { return }
+        if let abandoned = rows.first(where: { $0.persistentModelID == previous }),
           abandoned.isBlank
-        else { return }
-        delete(abandoned)
+        {
+          delete(abandoned)
+        } else {
+          modelContext.saveWhenSettled()
+        }
       }
       // ⌘N appartient au menu *Fichier* (cf. `MainMenuCommands`), qui le porte pour les cinq pages
       // d'un coup — c'est ce socle qui publie l'action. Un moniteur `NSEvent` vivait ici : il
       // marchait, mais aucun menu ne disait que la touche existait, et une page sans création
       // avalait la frappe en silence au lieu de la GRISER. `nil` se lit maintenant à l'écran.
       .focusedSceneValue(\.newTask, newTask)
+      // Échap referme la carte d'édition depuis N'IMPORTE OÙ — plus seulement titre focalisé, et
+      // sur les cinq pages comme sur celle d'une liste. L'ordre face aux panneaux et à la
+      // recherche est celui d'`EscapeRouter`.
+      .escapeHandler(.editing, isActive: focus.editing != nil) {
+        withAnimation(taskFlow) { focus.dismiss() }
+      }
       // Une ligne qui apparaît ou disparaît SANS que ce soit nous qui l'ayons décidé. C'est le cas
       // de ⌘Z : l'annulation part du menu *Édition*, traverse la chaîne des répondeurs et arrive
       // dans SwiftData sans passer par une seule de nos méthodes — donc sans le `withAnimation`

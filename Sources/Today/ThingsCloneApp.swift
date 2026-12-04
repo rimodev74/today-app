@@ -20,7 +20,8 @@ struct TodayApp: App {
     let server = MCPServer(
       container: Self.container,
       effects: MCPEffects(
-        forgetAppleItems: reminders.forgetAppleItems, removeCover: covers.remove(for:)))
+        forgetAppleItems: reminders.forgetAppleItems, removeCover: covers.remove(for:),
+        pushCompletion: reminders.pushCompletion))
     _remindersService = State(initialValue: reminders)
     _covers = State(initialValue: covers)
     _mcpServer = State(initialValue: server)
@@ -38,7 +39,9 @@ struct TodayApp: App {
     _ = SparkleUpdater.shared
     // Saisie rapide : le raccourci global vit indépendamment des fenêtres (il doit répondre app en
     // arrière-plan), il est donc posé ici et pas dans une vue.
-    GlobalHotKey.shared.action = { QuickEntryWindow.shared.toggle(container: Self.container) }
+    GlobalHotKey.shared.action = {
+      QuickEntryWindow.shared.toggle(container: Self.container, reminders: reminders)
+    }
     // Le pendant clavier des abréviations : la MÊME action, atteinte sans passer par la capsule.
     // Une commande d'app emmène ailleurs et n'écrit rien ; un jeton de saisie (`@today`, `#Courses`)
     // n'a de sens que sur une tâche, il ouvre donc la capsule (ou vise celle déjà ouverte).
@@ -46,7 +49,8 @@ struct TodayApp: App {
       if let command = AppCommand(token: token) {
         command.run()
       } else {
-        QuickEntryWindow.shared.apply(token: token, container: Self.container)
+        QuickEntryWindow.shared.apply(
+          token: token, container: Self.container, reminders: reminders)
       }
     }
     GlobalHotKey.shared.reload()
@@ -57,7 +61,9 @@ struct TodayApp: App {
     DistributedNotificationCenter.default().addObserver(
       forName: .init(QuickEntryWindow.toggleNotification), object: nil, queue: .main
     ) { _ in
-      MainActor.assumeIsolated { QuickEntryWindow.shared.toggle(container: Self.container) }
+      MainActor.assumeIsolated {
+        QuickEntryWindow.shared.toggle(container: Self.container, reminders: reminders)
+      }
     }
   }
 
@@ -348,6 +354,9 @@ enum DockIcon {
   static func apply(hidden: Bool = isHidden) {
     NSApplication.shared.setActivationPolicy(hidden ? .accessory : .regular)
     // Changer de politique désactive l'app : la fenêtre en cours (les Réglages) passait derrière.
+    // Ceci la ramène depuis les Réglages, PAS au lancement : appelée depuis `TodayApp.init`, l'app
+    // perd le premier plan ~30 ms APRÈS, et cette activation-ci n'y peut rien. C'est le montage de
+    // la fenêtre principale qui la rejoue (`WindowConfigurator`).
     NSApplication.shared.activate(ignoringOtherApps: true)
   }
 }

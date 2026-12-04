@@ -86,6 +86,35 @@ final class TaskPageReorder {
   /// Comment viser quand ce qui voyage est un BLOC et non une ligne. `nil` = visée ligne à ligne.
   private(set) var blockTargeting: BlockTargeting?
 
+  /// Ce que le trou retire en haut et en bas du cadre de la ligne tirée. Une EN-TÊTE porte ses
+  /// marges HORS de sa pilule (`HeaderRow.topInset`/`bottomInset`) : un trou à la hauteur de sa
+  /// rangée serait plus grand que ce qu'on transporte. Zéro pour une tâche, qui les porte dedans.
+  struct HoleInset: Equatable {
+    var top: CGFloat = 0
+    var bottom: CGFloat = 0
+  }
+  private(set) var holeInset = HoleInset()
+
+  /// Le point empoigné, dans le repère des cadres — l'ancre du soulevé d'une page qui en a un. Figé
+  /// à l'empoignade, comme le reste.
+  private(set) var grabPoint: CGPoint?
+
+  /// Où tombe le point empoigné dans la ligne tirée, en fractions de sa taille (0…1). Agrandir
+  /// autour de LUI le laisse fixe sous le curseur ; autour du centre, il dériverait.
+  var grabFraction: CGPoint? {
+    guard let grabPoint, let dragging, let f = frames[.task(dragging)], f.width > 0, f.height > 0
+    else { return nil }
+    return CGPoint(x: (grabPoint.x - f.minX) / f.width, y: (grabPoint.y - f.minY) / f.height)
+  }
+
+  /// Les mêmes questions que `isDragging(_:)`/`carries(_:)`, par clé de ligne : un champ
+  /// « Nouvelle tâche » n'est jamais tiré ni emporté.
+  func isGrabbed(_ key: TaskRowKey) -> Bool { dragging.map(TaskRowKey.task) == key }
+  func carries(_ key: TaskRowKey) -> Bool {
+    guard case .task(let id) = key else { return false }
+    return dragged.contains(id)
+  }
+
   /// La visée d'un groupe qui voyage REPLIÉ — une en-tête de section et son bloc.
   ///
   /// Deux différences avec une ligne seule, et elles vont ensemble :
@@ -111,6 +140,41 @@ final class TaskPageReorder {
     let candidates: [Candidate]
     /// Hauteur que le groupe perd en se repliant. 0 s'il ne se replie pas.
     let collapse: CGFloat
+
+    /// Les candidats d'un bloc tiré, calculés depuis les cadres de repos — la partie de la visée
+    /// qui vivait dans `ListPageView` (`headerInsert`, `blockDelta`, `groupRect`).
+    ///
+    /// `blocks` : les lignes AFFICHÉES de chaque bloc (en-tête d'abord), dans l'ordre. `others` :
+    /// la séquence des tâches restantes, ARCHIVÉES COMPRISES — le rang d'un bloc s'y lit par
+    /// identité, jamais par cumul de lignes visibles (cumuler oubliait les cochées masquées et
+    /// posait l'en-tête trop haut). `fieldHeight` : le champ « Nouvelle tâche » du bloc tiré, qui
+    /// disparaît avec lui.
+    static func make(
+      blocks: [[PersistentIdentifier]], dragged: Int, others: [PersistentIdentifier],
+      frames: [TaskRowKey: CGRect], fieldHeight: CGFloat
+    ) -> BlockTargeting? {
+      func rect(_ ids: [PersistentIdentifier]) -> CGRect? {
+        let found = ids.compactMap { frames[.task($0)] }
+        guard let first = found.first else { return nil }
+        let minY = found.map(\.minY).min() ?? 0
+        let maxY = found.map(\.maxY).max() ?? 0
+        return CGRect(x: first.minX, y: minY, width: first.width, height: maxY - minY)
+      }
+      guard blocks.indices.contains(dragged), let header = blocks[dragged].first,
+        let headerFrame = frames[.task(header)], let whole = rect(blocks[dragged])
+      else { return nil }
+      let collapse = whole.height - headerFrame.height + fieldHeight
+      var candidates: [Candidate] = []
+      for (index, block) in blocks.enumerated() where index != dragged {
+        guard let r = rect(block), let first = block.first else { continue }
+        let insert = others.firstIndex(of: first) ?? others.count
+        // Un bloc est tout au-dessus ou tout au-dessous du bloc tiré : celui du dessous a déjà
+        // remonté du repli.
+        candidates.append(
+          Candidate(insert: insert, center: r.midY - (index > dragged ? collapse : 0)))
+      }
+      return BlockTargeting(candidates: candidates, collapse: collapse)
+    }
   }
 
   /// Le numéro de la mise en page courante. **C'est la SEULE chose qu'une vue observe de ce
@@ -136,6 +200,55 @@ final class TaskPageReorder {
   init() {}
 
   var isDragging: Bool { !dragged.isEmpty }
+
+  /// L'ATTERRISSAGE : le geste est fini, l'ordre est écrit, mais les lignes tirées ne sont pas
+  /// encore à leur place — elles y glissent, par leur seul décalage (cf. `land()`).
+  struct Landing: Equatable {
+    var offsets: [TaskRowKey: CGSize]
+    /// La ligne qui suivait le curseur : elle garde son ombre et son plan le temps d'atterrir.
+    var lifted: TaskRowKey
+  }
+  private(set) var landing: Landing?
+
+  /// Passe du glissement à l'atterrissage, et rend `false` quand il n'y en a pas (bloc, ligne non
+  /// mesurée) — l'appelant retombe alors sur le relâchement d'un seul tenant.
+  ///
+  /// **Pourquoi pas une seule transaction animée.** Au relâchement, une ligne bougeait par DEUX
+  /// animations censées s'annuler : son décalage revenait à zéro pendant que sa place dans la pile
+  /// changeait d'autant. Filmé à 60 i/s le 4 décembre 2026 au vrai geste souris, elles ne
+  /// s'annulaient pas : la ligne lâchée remontait de ~18 pt vers sa place d'origine avant de
+  /// redescendre à la nouvelle — le « rebond ». Le même code rejoué sans souris ne le faisait pas.
+  ///
+  /// D'où l'inverse : la pile change de place SANS animation, et chaque ligne tirée reçoit le
+  /// décalage qui la laisse exactement où on la voit (sa translation, moins le chemin que la pile
+  /// vient de lui faire faire). Les voisines n'ont rien à recevoir : leur écartement valait déjà
+  /// leur nouvelle place. Puis `settle()`, animé, ramène ces seuls décalages à zéro — une
+  /// animation, plus rien à accorder.
+  ///
+  /// Pas pour un BLOC : il voyage replié et se redéplie en atterrissant, sa place finale n'est pas
+  /// celle du trou.
+  func land() -> Bool {
+    guard blockTargeting == nil, let dragging, let frame = frames[.task(dragging)],
+      let layout = rowLayout(),
+      let top = layout.placeholderTop(frames: frames, draggedTop: frame.minY)
+    else { return false }
+    let travel = CGSize(
+      width: translation.width, height: translation.height - (top - frame.minY))
+    let keys = dragged.map(TaskRowKey.task)
+    let lifted = TaskRowKey.task(dragging)
+    end()
+    landing = Landing(
+      offsets: Dictionary(uniqueKeysWithValues: keys.map { ($0, travel) }), lifted: lifted)
+    bump()
+    return true
+  }
+
+  /// Fin de l'atterrissage : les décalages qui restent reviennent à zéro (à animer par l'appelant).
+  func settle() {
+    guard landing != nil else { return }
+    landing = nil
+    bump()
+  }
 
   /// Cette ligne est-elle celle qu'on TIRE ? Vrai pour la seule ligne qui suit le curseur — pas
   /// pour celles qu'elle emporte, qui restent à leur place et s'estompent (cf. `carries`).
@@ -197,10 +310,14 @@ final class TaskPageReorder {
   /// empoignée ; un appel avec un groupe vide ne fait rien plutôt que d'armer un geste sans sujet.
   func track(
     _ carrying: [TaskItem], by translation: CGSize, in rows: [TaskItem],
-    physical: [TaskRowKey] = [], blocks: BlockTargeting? = nil
+    physical: [TaskRowKey] = [], blocks: BlockTargeting? = nil, hole: HoleInset = HoleInset(),
+    grabbedAt: CGPoint? = nil
   ) {
     guard !carrying.isEmpty else { return }
-    if !isDragging { begin(carrying, in: rows, physical: physical, blocks: blocks) }
+    if !isDragging {
+      begin(
+        carrying, in: rows, physical: physical, blocks: blocks, hole: hole, grabbedAt: grabbedAt)
+    }
     drag(translation)
   }
 
@@ -212,8 +329,10 @@ final class TaskPageReorder {
   /// omettre quand la page n'a que des tâches — les deux mises en page se confondent alors.
   func begin(
     _ carrying: [TaskItem], in rows: [TaskItem], physical: [TaskRowKey] = [],
-    blocks: BlockTargeting? = nil
+    blocks: BlockTargeting? = nil, hole: HoleInset = HoleInset(), grabbedAt: CGPoint? = nil
   ) {
+    holeInset = hole
+    grabPoint = grabbedAt
     dragged = carrying.map(\.persistentModelID)
     translation = .zero
     self.rows = rows
@@ -229,11 +348,14 @@ final class TaskPageReorder {
   }
 
   func end() {
+    landing = nil
     dragged = []
     translation = .zero
     rows = []
     physicalRows = []
     blockTargeting = nil
+    holeInset = HoleInset()
+    grabPoint = nil
     bump()
   }
 
@@ -358,6 +480,7 @@ final class TaskPageReorder {
   }
 
   private func computeOffsets() -> [TaskRowKey: CGSize] {
+    if let landing { return landing.offsets }
     guard let layout = rowLayout() else { return [:] }
     var result = layout.offsets().mapValues { CGSize(width: 0, height: $0) }
     // Tout le groupe suit le curseur, pas seulement la ligne tirée. Une page qui estompe ses
@@ -371,7 +494,9 @@ final class TaskPageReorder {
     guard let dragging, let dragFrame = frames[.task(dragging)], let layout = layout(),
       let top = layout.placeholderTop(frames: frames, draggedTop: dragFrame.minY)
     else { return nil }
-    return CGRect(x: dragFrame.minX, y: top, width: dragFrame.width, height: dragFrame.height)
+    return CGRect(
+      x: dragFrame.minX, y: top + holeInset.top, width: dragFrame.width,
+      height: dragFrame.height - holeInset.top - holeInset.bottom)
   }
 
   /// L'ordre obtenu si on relâchait maintenant. `nil` hors glissement.

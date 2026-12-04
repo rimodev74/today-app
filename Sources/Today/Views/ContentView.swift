@@ -34,6 +34,9 @@ struct ContentView: View {
 
   @State private var selection: SidebarSelection? = .smartList(.today)
   @State private var searchPresented = false
+  /// L'arbitre d'Échap de cette fenêtre (cf. `EscapeRouter`). Pas observé : on s'y inscrit et on
+  /// le consulte, rien ne s'affiche d'après lui.
+  @State private var escapeRouter = EscapeRouter()
   /// Liste dont le TITRE (gros en-tête de la page) doit passer en édition : posée par la sidebar à
   /// la création d'une liste, consommée par sa page. On édite le nom DANS la page (pas la sidebar)
   /// pour que l'enchaînement « valider le nom → saisir la 1re tâche » reste intra-vue : un seul
@@ -214,6 +217,9 @@ struct ContentView: View {
 
   var body: some View {
     window
+      // Échap : UN moniteur, UN ordre — panneau, recherche, champ ponctuel, édition.
+      .environment(\.escapeRouter, escapeRouter)
+      .background { EscapeKeyMonitor(onEscape: escapeRouter.handle) }
       // Ici plutôt que dans `window` : la chaîne de celle-ci dépassait déjà son budget de
       // type-checking.
       .background(OnboardingWindowFrame(isActive: onboarding != nil))
@@ -278,13 +284,6 @@ struct ContentView: View {
         }
       }
       .animation(.easeOut(duration: 0.12), value: searchPresented)
-      // La recherche s'ouvre AU-DESSUS de la page : un panneau de page ouvert dessous se referme
-      // d'abord, sinon son Échap passerait avant celui de la palette (cf. `PagePanelPresence`).
-      .onChange(of: searchPresented) { _, presented in
-        if presented {
-          NotificationCenter.default.post(name: PagePanelPresence.closeRequest, object: nil)
-        }
-      }
       .animation(.easeOut(duration: 0.2), value: sidebarVisible)
       // Ce que la barre de menus atteint dans cette fenêtre. ⌘B passait par un bouton CACHÉ posé
       // ici : il marchait, mais rien ne l'annonçait — un raccourci qu'on ne peut pas découvrir

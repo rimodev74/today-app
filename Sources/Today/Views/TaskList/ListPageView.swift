@@ -32,9 +32,8 @@ struct ListPageView: View {
   @Binding var searchPresented: Bool
   @Binding var pendingTitleFocus: PersistentIdentifier?
 
-  /// Le glisser vers la barre latérale. Cette page a son PROPRE moteur de réordonnancement (cf.
-  /// `dragSpace`), mais le rangement, lui, est le même partout : elle publie le cadre de sa ligne en
-  /// vol comme les autres et consulte la cible au relâchement (cf. `endDrag`).
+  /// Le glisser vers la barre latérale, le même partout : la ligne en vol publie son cadre
+  /// (`taskRowDragLayer`) et la cible se lit au relâchement (`dropTaskDrag`).
   @Environment(SidebarDrop.self) private var filing
   @Environment(\.modelContext) private var modelContext
   // Toutes les listes, archivées comprises : `#Nom` les vise encore. Le « Déplacer vers… » du menu
@@ -42,6 +41,7 @@ struct ListPageView: View {
   @Query private var allLists: [TodoList]
   // Idem pour la saisie rapide `#projet`, qui rattache la tâche au projet sans liste.
   @Query private var allProjects: [Project]
+  @Query private var allAreas: [Area]
   // Un brouillon de saisie par bloc (clé = `TaskBlock.id`) : chaque champ « Nouvelle tâche » garde
   // son texte indépendamment des autres.
   @State private var drafts: [String: String] = [:]
@@ -55,48 +55,15 @@ struct ListPageView: View {
   // En-tête en attente de confirmation de suppression (non nil ⇒ alerte affichée). Elle ne passe
   // par l'alerte QUE si elle porte des tâches ; vide, la suppression est immédiate.
   @State private var headerDeletionCandidate: TaskItem?
-  // Réordonnancement « à la main » (cf. move / dragGesture, plus bas) : `draggingID` est la ligne
-  // empoignée, `dragOffsetY` son décalage vertical sous le curseur, `rowFrames` la position de
-  // repos de chaque ligne (mesurée) pour savoir où ouvrir le trou.
-  @State private var draggingID: PersistentIdentifier?
-  // Décalage 2D sous le curseur : la ligne se soulève et suit la souris librement (X ET Y), façon
-  // vrai drag. Seul `.height` sert au calcul d'insertion (l'ordre reste vertical).
-  //
-  // Dans une CLASSE observée et pas dans un `@State` : c'est la seule valeur du geste qui change à
-  // chaque image, et un `@State` ferait rejouer ce corps — donc les 23 `TaskRow` de la page — 120
-  // fois par seconde. Le trou et l'écartement des voisines l'accompagnent, calculés au geste et
-  // lus par les seuls modificateurs qui les appliquent (cf. `ListDragMotion`).
-  @State private var motion = ListDragMotion()
-  // Point empoigné (dans l'espace de la liste) : sert d'ancre au léger agrandissement du soulevé,
-  // pour que ce point-là reste EXACTEMENT sous le curseur. Ancré au centre (défaut), l'échelle
-  // éloigne du curseur les bords d'une ligne large → la ligne « dérive » sous la souris.
-  @State private var dragStart: CGPoint = .zero
-  // Lignes emportées par le drag en cours : la seule tâche empoignée, ou — si on empoigne une
-  // en-tête — TOUT son bloc (en-tête + ses tâches). Figé à l'empoignade (cf. `dragGroup`) : `blocks`
-  // ne bouge pas d'un drag, et le recalculer par ligne/frame serait O(n²).
-  @State private var draggedGroup: [TaskItem] = []
-  // Les séquences du CALCUL, figées à l'empoignade — même règle, et même raison, que
-  // `TaskPageReorder.rows` : elles se reconstruisent en traversant SwiftData (tri des tâches,
-  // découpage en blocs), et `dragState` les redemandait à chaque image. Rien ne les fait bouger
-  // pendant un geste : aucune écriture n'a lieu avant le relâchement.
-  @State private var dragSequences: DragSequences?
+  /// Le glissement de la page — le MÊME moteur que les pages intelligentes (`TaskPageReorder`), qui
+  /// emporte aussi un bloc d'en-tête et écarte les champs « Nouvelle tâche ». Cette page en a tenu
+  /// un second, à elle (`ListDragMotion`, `dragState`, `endDrag`) : quatre courbes au lâcher, et les
+  /// correctifs « devient fluide » qui revenaient. Ses cadres sont aussi ceux des clics de la page.
+  @State private var reorder = TaskPageReorder()
   // Ligne dont les sous-tâches sont repliées le temps du geste (cf. `TaskDragCollapse`). Posée
-  // AVANT `draggingID` — c'est lui qui gèle `rowFrames`, et le trou doit se calculer sur la
+  // AVANT l'empoignade — c'est elle qui gèle les cadres, et le trou doit se calculer sur la
   // hauteur réduite.
   @State private var dragCollapse = TaskDragCollapse()
-  // Sélection au mouseDOWN, fusionnée dans le geste de réordonnancement (cf. `dragGesture`) : deux
-  // gestes séparés se volaient le drag. `pressID` = ligne dont l'appui est en cours (le premier
-  // onChanged est le mouseDown) ; `pressWasSelected` retient son état d'avant l'appui pour n'ouvrir
-  // l'édition au relâchement que si elle était DÉJÀ sélectionnée (renommage façon Finder).
-  @State private var pressID: PersistentIdentifier?
-  @State private var pressWasSelected = false
-  // Position de repos mesurée de CHAQUE ligne physique, tâche/en-tête RÉELLE (`.task`) ou champ
-  // « Nouvelle tâche » VIRTUEL (`.field`, cf. `RowKey`) — un champ n'est jamais un cas à part, juste
-  // une ligne non déplaçable de plus dans la même séquence et le même calcul de décalage
-  // (`dragState`). `draggedFieldHeight` = hauteur du champ du bloc tiré, figée à l'empoignade
-  // (entre dans le repli d'une en-tête tirée).
-  @State private var rowFrames: [RowKey: CGRect] = [:]
-  @State private var draggedFieldHeight: CGFloat = 0
   /// Survol de l'en-tête de page. Dans une classe observée et pas dans un `@State` : écrit à chaque
   /// entrée/sortie de la souris, un `@State` ferait rejouer ce corps — donc toutes les rangées de la
   /// page — pour allumer un seul ••• (cf. `HoverFlag`). Seul `HoverRevealed` le lit.
@@ -120,7 +87,7 @@ struct ListPageView: View {
 
   var body: some View {
     // Les décalages et le trou ne se calculent PLUS ici : ils sont produits par le geste, une fois
-    // par image, et lus par les seuls modificateurs qui les appliquent (cf. `ListDragMotion`). Les
+    // par image, et lus par les seuls modificateurs qui les appliquent (cf. `TaskPageReorder`). Les
     // lire ici ferait rejouer ce corps — et toutes ses rangées — à chaque image du glissement.
     //
     // Le « Déplacer vers… » de TOUTES les rangées, lui, se filtre bien une fois par rendu. Les
@@ -128,8 +95,10 @@ struct ListPageView: View {
     // garde.
     // Une seule lecture des identifiants et des projets pour toutes les rangées (cf.
     // `MoveTargetIndex`) ; la liste affichée s'écarte à part.
-    let moveTargets = MoveTargetIndex(allLists.filter { !$0.isArchived })
-      .excluding(list.persistentModelID)
+    let moveTargets = MoveTargetIndex(
+      projects: allProjects, areas: allAreas, lists: allLists.filter { !$0.isArchived }
+    )
+    .excluding(list.persistentModelID)
     // UNE traversée de `list.tasks` par rendu, distribuée ensuite. Il y en avait cinq — les blocs
     // du `ForEach`, ceux du socle (`taskPageBase`), les archivées, l'anneau
     // de l'en-tête —, et cette relation est le poste le plus cher de la page : chaque lecture
@@ -161,11 +130,10 @@ struct ListPageView: View {
             }
           }
 
-          // Repliée pendant un drag : elle n'entre pas dans `rowFrames`/`dragState` (gelés à
-          // l'empoignade), une ouverture en cours de drag décalerait le calcul du trou.
-          if draggingID == nil {
-            archiveSection(ordered)
-          }
+          // Masquée pendant un glissement, mais MONTÉE : retirée puis réinsérée, elle entrait DANS
+          // la transaction du lâcher (interdit, CLAUDE.md § 3) et la page défilée en bas sautait.
+          archiveSection(ordered)
+            .modifier(HiddenWhileDragging(reorder: reorder))
         }
         // Largeur EXPLICITE et pas `maxWidth: .infinity`. Un `LazyVStack` impose d'office la
         // largeur proposée à ses rangées ; un `VStack`, non — il leur propose une largeur
@@ -177,38 +145,30 @@ struct ListPageView: View {
         .padding(.horizontal, gutter)
         .padding(.top, 30)
         // Espace de référence partagé : mesure des positions de repos ET translation du drag.
-        .coordinateSpace(name: Self.dragSpace)
+        // Le repère du socle, redéclaré SUR la pile intérieure : les cadres restent ceux du contenu,
+        // stables quand la page défile (celui du socle est posé hors du `ScrollView`).
+        .coordinateSpace(name: taskPageSpace)
         // Placeholder du trou d'insertion, DERRIÈRE les lignes (il n'est donc visible que dans
         // le vide ouvert par l'écartement). Le DESSIN est partagé avec les pages intelligentes
         // (`taskReorderPlaceholder`) : seul le calcul du rectangle appartient à cette page.
-        .modifier(ListReorderPlaceholder(motion: motion))
+        .taskReorderPlaceholder(reorder)
         // Même repère que le placeholder ci-dessus (posé au même point d'ancrage) : ses points
-        // sont donc directement comparables à `rowFrames`, mesurées dans le même `Self.dragSpace`.
+        // sont donc directement comparables à `reorder.frames`, mesurés dans le même `taskPageSpace`.
         .background(RightClickObserver(onRightClick: selectAtRightClick))
         .background(LeftClickOutsideObserver(onClick: dismissSelectionIfOutside))
-        // GEL pendant le drag. `frame(in: .named(...))` inclut le `.offset` appliqué aux
-        // lignes : réinjecter ces frames décalées dans le calcul (qui suppose les positions de
-        // REPOS) bouclait — offset → frame → offset… → « update multiple times per frame » et
-        // saccade. Le layout de repos ne bouge pas d'un drag (on ne fait que décaler) : les
-        // frames capturées avant l'empoignade restent valides jusqu'au relâchement.
-        .onPreferenceChange(RowFrameKey.self) { frames in
-          guard draggingID == nil else { return }
-          rowFrames = frames
-        }
         .frame(minHeight: geo.size.height, alignment: .top)
       }
       // Barre d'outils en bas de la fenêtre : nouvelle tâche, en-tête, recherche.
       .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
     }
-    // Échap ferme l'édition depuis N'IMPORTE OÙ dans la fenêtre. Un bouton .cancelAction agit
-    // au niveau fenêtre, sans dépendre du focus — contrairement à `.onExitCommand` sur la ligne,
-    // qui exige qu'un champ interne soit premier répondeur.
-    .background {
-      if focus.editing != nil {
-        Button("", action: dismissEditing)
-          .keyboardShortcut(.cancelAction)
-          .hidden()
-      }
+    // Toute fin d'édition applique la saisie rapide — Échap compris, que le socle referme pour
+    // les cinq pages (cf. `EscapeRouter`). Idempotent : Entrée l'a déjà appliquée.
+    .onChange(of: focus.editing) { previous, _ in
+      guard let previous,
+        let task = list.tasks.first(where: { $0.persistentModelID == previous }),
+        !task.isDeleted
+      else { return }
+      applyQuickEntry(to: task)
     }
     // ⌘⇧N, dans le menu *Fichier* comme ⌘N (cf. `MainMenuCommands`). Les en-têtes de section
     // n'existent que sur cette page : elle est la seule à publier l'action, l'item se grise
@@ -227,16 +187,15 @@ struct ListPageView: View {
       focus: $focus,
       blocks: { [.visible(blocks.flatMap(\.items))] },
       delete: requestDelete,
-      // Cette page a son PROPRE moteur de glissement (en-têtes, blocs, champs) : le socle n'a rien
-      // à réordonner ici.
-      reorder: nil,
+      // Le socle porte les cadres (gelés pendant un geste) ; la page ne fait que viser.
+      reorder: reorder,
       // L'`uuid` de la liste dans l'id : la vue est RÉUTILISÉE d'une liste à l'autre (pas de
       // `.id(...)`, cf. plus haut), et deux ids identiques feraient créer la tâche dans la liste
       // précédente.
       newTask: MenuAction(id: "newTask.\(list.uuid)", run: createTaskInEditMode),
-      // Ses propres moniteurs de clic (`RightClickObserver`, `LeftClickOutsideObserver` plus haut),
-      // sur ses propres cadres (`rowFrames`) : ceux du socle, sans cadres à comparer, seraient
-      // inertes — deux moniteurs de plus qui voient chaque clic de la fenêtre pour ne rien faire.
+      // Ses propres moniteurs de clic (`RightClickObserver`, `LeftClickOutsideObserver` plus haut) :
+      // ils en font plus que ceux du socle (saisie rapide, notes, brouillons), sur les MÊMES
+      // cadres (`reorder.frames`). Ceux du socle les doubleraient.
       locatesClicks: false
     )
     // Confirmation seulement si l'en-tête porte des tâches ; sinon `requestDeleteSelectedHeader`
@@ -457,8 +416,10 @@ struct ListPageView: View {
   /// Décocher depuis l'archive : la tâche revient dans le flux, à sa place — l'archivage ne l'avait
   /// jamais déplacée.
   private func restoreFromArchive(_ task: TaskItem) {
-    withAnimation(taskInsert) { task.toggleCompletion() }
-    Task { await remindersService.pushCompletion(for: task) }
+    withAnimation(taskInsert) {
+      TaskCompletion.toggle(
+        task, placement: .inPlace, in: modelContext, push: remindersService.pushCompletion)
+    }
   }
 
   /// Hors du `body` (gestes, menus, clavier) : une lecture ponctuelle, la relation peut se relire.
@@ -491,103 +452,40 @@ struct ListPageView: View {
   /// retirer effondrerait sa hauteur et fausserait le trou d'insertion. Il se décale par le MÊME
   /// modificateur qu'une tâche — aucun traitement séparé, donc rien ne saute au drop.
   private func draggableNewTaskRow(for block: TaskBlock) -> some View {
-    let blockLifted = block.header != nil && block.header?.persistentModelID == draggingID
-    return
-      newTaskRow(for: block)
-      .background {
-        GeometryReader { g in
-          Color.clear.preference(
-            key: RowFrameKey.self,
-            value: [.field(block.id): g.frame(in: .named(Self.dragSpace))])
-        }
-      }
-      .opacity(draggingID != nil ? 0 : 1)
-      // Le décalage se lit DANS le modificateur, jamais ici : cf. `ListDragMotion`.
-      .modifier(ListRowDragOffset(motion: motion, key: .field(block.id), lifted: blockLifted))
-      .zIndex(blockLifted ? 1 : 0)
-      // Retenu pour la même raison que les deux de `draggableRow` : `draggingID` s'écrit nu à
-      // l'empoignade, et `endDrag` l'efface sous une autre courbe (`.snappy(0.22)`).
-      .animation(.easeInOut(duration: 0.15), value: draggingID != nil)
+    newTaskRow(for: block)
+      .measureTaskRow(key: .field(block.id))
+      .taskRowDragLayer(
+        reorder, key: .field(block.id), style: .field, airborne: false, lifts: false)
   }
 
   /// Enveloppe drag/drop d'une ligne (en-tête ou tâche), mutualisée entre les deux : mesure de la
   /// position de repos, décalage/soulevé pendant le drag, et le geste unique de la page.
   private func draggableRow(for task: TaskItem, moveTargets: MoveTargets) -> some View {
-    // `lifted` = cette ligne fait partie du groupe tiré (bloc entier pour une en-tête) → elle se
-    // soulève. `grabbed` = c'est LA ligne empoignée → elle porte l'ancre du léger agrandissement.
-    // `folding` = une tâche du bloc dont on tire l'en-tête : elle s'estompe (se replie dans le
-    // bloc), seule l'en-tête reste visible pendant le transport (cf. `ReorderLayout.collapse`).
-    let lifted = draggedGroup.contains { $0.persistentModelID == task.persistentModelID }
-    let grabbed = draggingID == task.persistentModelID
-    let folding = lifted && !task.isHeader && draggedGroup.first?.isHeader == true
-    return
-      row(for: task, moveTargets: moveTargets)
+    row(for: task, moveTargets: moveTargets)
       // Carte éditée : marge basse pour ne pas coller la ligne suivante (ou « Nouvelle tâche »).
       // Pas pour une en-tête : elle n'a pas de carte de notes qui s'étend, la marge ne ferait
       // qu'ajouter un vide sous sa pilule.
       .padding(.bottom, focus.isEditing(task) && !task.isHeader ? 12 : 0)
-      // Position de repos mesurée, pour calculer où ouvrir le trou pendant un drag.
-      .background {
-        GeometryReader { g in
-          Color.clear.preference(
-            key: RowFrameKey.self,
-            value: [.task(task.persistentModelID): g.frame(in: .named(Self.dragSpace))]
-          )
-        }
-      }
-      // La ligne empoignée se soulève et suit le curseur en 2D ; les autres s'écartent verticalement.
-      // MÊME vue du début à la fin — pas d'instantané façon `.onDrag`, donc rien ne saute au drop.
-      // `folding` = une tâche du bloc dont on tire l'en-tête. `airborne` = la ligne a franchi le
-      // bord de la page et c'est le calque qui la représente (cf. `SidebarDrop.isAirborne`) : elle
-      // s'efface, sans quitter le calcul — elle publie toujours son cadre, qui est justement ce qui
-      // pilote le calque.
-      .opacity(folding || (grabbed && filing.isAirborne) ? 0 : 1)
-      // Le cadre de la ligne en vol, pour la fenêtre — et comme la mesure de repos juste au-dessus,
-      // SOUS le décalage : c'est ce qui fait qu'il le suit (cf. `publishTaskDrag`).
-      //
-      // Sur `grabbed` et pas `lifted` : une seule ligne voyage sous le curseur, les autres du bloc
-      // se replient derrière elle. Et jamais une EN-TÊTE : elle emmène ses tâches, ce qu'un
-      // rangement dans une liste ne saurait pas faire — *Déplacer vers…* reste son chemin.
-      .publishTaskDrag(lifted: grabbed && !task.isHeader)
-      // Décalage ET sa courbe dans le même modificateur, qui les lit lui-même : la page ne doit
-      // pas toucher à `motion` depuis son corps (cf. `ListDragMotion`). La courbe monte ici avec
-      // le décalage — elle ne couvrait de toute façon que lui, les changements d'échelle et
-      // d'ombre étant portés par `value: lifted` juste en dessous.
-      .modifier(
-        ListRowDragOffset(motion: motion, key: .task(task.persistentModelID), lifted: lifted)
+      // Position de repos, SOUS le décalage (cf. `publishTaskDrag`).
+      .measureTaskRow(task)
+      // Soulevé, écartement, repli d'un bloc, ombre : la brique partagée. Le soulevé (1,03×) est
+      // propre à cette page.
+      .taskRowDragLayer(
+        reorder, key: .task(task.persistentModelID), style: task.isHeader ? .header : .task,
+        airborne: filing.isAirborne, lifts: true
       )
-      .scaleEffect(lifted ? 1.03 : 1, anchor: grabbed ? dragAnchor : .center)
-      // Ombre de soulevé pour une TÂCHE tirée. Pas pour une tâche qui se replie (elle s'estompe), ni
-      // pour une en-tête tirée : sa pile (en-tête + calques) porte ses propres ombres dans `HeaderRow`
-      // — une ombre globale ici épouserait la silhouette en escalier et salirait la cascade.
-      .shadow(
-        color: .black.opacity(lifted && !folding && !task.isHeader ? 0.22 : 0),
-        radius: lifted && !folding && !task.isHeader ? 10 : 0,
-        y: lifted && !folding && !task.isHeader ? 5 : 0
-      )
-      .zIndex(lifted ? 1 : 0)
-      // Ces deux `.animation(value:)` restent, contre la règle §3, faute de transaction de page à
-      // laquelle les confier : `draggingID` et `draggedGroup` s'écrivent NUS dans le geste
-      // (`dragGesture`, à l'empoignade), et au relâchement `endDrag` anime en `.snappy(0.22)` — une
-      // courbe qui n'est NI celle-ci (0,15 s) NI la suivante (0,2 s, `folding`). Les déplacer en
-      // `withAnimation` imposerait UNE courbe aux deux effets qui en ont chacun une, et changerait
-      // le soulevé et le repli de l'en-tête à l'œil. Remède, le jour où on les harmonise : une courbe
-      // nommée dans `TaskPageChrome` + `withAnimation` autour des deux écritures, puis retirer ceci.
-      .animation(.easeOut(duration: 0.15), value: lifted)
-      .animation(.easeInOut(duration: 0.2), value: folding)
       // Rebond à la création (déclenché par le withAnimation de `createTask`), et au retour d'un
-      // ⌘Z (par celui du socle). La courbe vit dans `TaskPageChrome` — les trois pages entrent
-      // leurs lignes de la même façon.
+      // ⌘Z (par celui du socle).
       .taskRowInsertion()
-      // En édition, `.subviews` désactive ce geste : les clics/glissers vont au champ texte.
-      .gesture(
-        dragGesture(for: task),
-        including: focus.isEditing(task) ? .subviews : .all
-      )
-    // Posé sur la LIGNE et non sur un `Group` englobant. La raison d'origine — un modificateur sur
-    // le `ForEach` d'un `LazyVStack` lui fait évaluer d'un coup toutes ses rangées — a disparu avec
-    // le `LazyVStack` lui-même (cf. l'en-tête du fichier). Reste la bonne : un geste appartient à
-    // la ligne qu'il empoigne, pas au bloc qui la contient.
+      // Le geste unique des pages de tâches : sélection au mouseDown, édition au clic sur une ligne
+      // déjà sélectionnée, glissement au-delà du seuil.
+      .rowPressGesture(
+        isSelected: focus.isSelected(task),
+        isEditing: focus.isEditing(task),
+        onSelect: { select(task) },
+        onEdit: { beginEditing(task) },
+        onDrag: { translation, start in drag(task, by: translation, grabbedAt: start) },
+        onDrop: dropDraggedTask)
   }
 
   /// En-tête de section ou tâche : deux rendus distincts, même enveloppe drag/drop (posée par
@@ -600,9 +498,7 @@ struct ListPageView: View {
         task: task,
         isSelected: focus.isSelected(task),
         isEditing: focus.isEditing(task),
-        isDragging: draggingID == task.persistentModelID,
-        // Nombre RÉEL de tâches rattachées (badge rouge) ; les calques, eux, sont plafonnés à 3.
-        attachedTaskCount: draggingID == task.persistentModelID ? draggedGroup.count - 1 : 0,
+        reorder: reorder,
         moveTargets: moveTargets.lists,
         onEndEditing: { endEditingHeader(task) },
         onMove: { moveHeader(task, to: $0) },
@@ -664,7 +560,7 @@ struct ListPageView: View {
   private func selectAtRightClick(_ point: CGPoint) {
     guard
       let task = blocks.flatMap(\.tasks).first(where: {
-        rowFrames[.task($0.persistentModelID)]?.contains(point) == true
+        reorder.frames[.task($0.persistentModelID)]?.contains(point) == true
       })
     else { return }
     select(task)
@@ -700,7 +596,7 @@ struct ListPageView: View {
         move(task, to: destination)
       }
     }
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   /// Entrée sur le titre d'une en-tête : ferme son édition ET enchaîne sur le champ « Nouvelle
@@ -723,7 +619,7 @@ struct ListPageView: View {
     }
   }
 
-  /// Cf. `LeftClickOutsideObserver` : `point` (repère `Self.dragSpace`) hors de toute ligne (tâche
+  /// Cf. `LeftClickOutsideObserver` : `point` (repère `taskPageSpace`) hors de toute ligne (tâche
   /// OU en-tête) → referme édition/sélection et retire le focus des notes / du champ « Nouvelle
   /// tâche » resté ouvert. Un clic SUR une ligne ne fait rien ici : son propre geste (sélection,
   /// édition) s'en charge déjà.
@@ -738,12 +634,12 @@ struct ListPageView: View {
     else { return }
     let insideRow = blocks.contains { block in
       if let header = block.header,
-        rowFrames[.task(header.persistentModelID)]?.contains(point) == true
+        reorder.frames[.task(header.persistentModelID)]?.contains(point) == true
       {
         return true
       }
       return block.tasks.contains {
-        rowFrames[.task($0.persistentModelID)]?.contains(point) == true
+        reorder.frames[.task($0.persistentModelID)]?.contains(point) == true
       }
     }
     guard !insideRow else { return }
@@ -764,32 +660,18 @@ struct ListPageView: View {
   // par la molette/trackpad) : un `DragGesture` sur la ligne n'entre donc pas en conflit avec le
   // scroll, contrairement à iOS. C'est ce qui rend le geste natif inutile ici.
 
-  /// Nom de l'espace de coordonnées partagé par les mesures de position et la translation du drag.
-  private static let dragSpace = "taskListReorder"
-
   /// Clé de focus réservée au TextField du titre de la liste (header). Il partage le `@FocusState`
   /// `focusedDraft` des champs « Nouvelle tâche » pour que SwiftUI arbitre le premier répondeur de
   /// façon déterministe : sinon, le titre pris comme répondeur par AppKit reste hors du contrôle de
   /// SwiftUI et un `focusedDraft = <bloc>` ne le déloge pas. Préfixe non imprimable → jamais un `id`.
   private static let titleFocusKey = "\u{1}listTitle"
 
-  /// Ligne physique de la page : une tâche/en-tête RÉELLE, ou le champ « Nouvelle tâche » VIRTUEL de
-  /// fin de bloc. Les deux partagent le MÊME mécanisme de mesure/décalage (`rowFrames`,
-  /// `dragState`) : un champ n'est jamais un cas spécial à calculer à la main, juste une ligne non
-  /// déplaçable de plus dans la séquence — c'est cette uniformité qui lui garantit une continuité
-  /// exacte au drop (même principe que la rangée « + Nouvelle liste » de la sidebar, cf.
-  /// `SidebarView.RowKey.addList`, qui participe déjà à son propre moteur de réordonnancement).
-  /// La clé de ligne est désormais celle du moteur partagé (`TaskRowKey`), pas un type propre à
-  /// cette page. C'était un doublon exact — et l'une des trois raisons pour lesquelles ce fichier
-  /// a dû garder son propre moteur de glissement. L'alias garde les points d'appel intacts le
-  /// temps de la bascule ; il partira avec eux.
-  fileprivate typealias RowKey = TaskRowKey
-
   /// Séquence physique complète, dans l'ordre d'affichage : chaque bloc = son en-tête (s'il y en a
-  /// une), ses tâches, puis son champ « Nouvelle tâche ». Base commune du calcul de décalage pour
-  /// les tâches ET les champs (cf. `dragState`).
-  private var physicalRows: [RowKey] {
-    var rows: [RowKey] = []
+  /// une), ses tâches, puis son champ « Nouvelle tâche ». Un champ n'est jamais un cas à part, juste
+  /// une ligne non déplaçable de plus — c'est ce qui lui donne une continuité exacte au lâcher
+  /// (cf. `TaskPageReorder.rowLayout`).
+  private func physicalRows(of blocks: [TaskBlock]) -> [TaskRowKey] {
+    var rows: [TaskRowKey] = []
     for block in blocks {
       if let header = block.header { rows.append(.task(header.persistentModelID)) }
       for task in block.tasks { rows.append(.task(task.persistentModelID)) }
@@ -798,276 +680,65 @@ struct ListPageView: View {
     return rows
   }
 
-  /// Rectangle englobant d'un ensemble de lignes contiguës (position de repos), pour traiter un bloc
-  /// comme une seule « grande ligne ». `nil` tant qu'aucune n'est mesurée.
-  private func groupRect(_ items: [TaskItem]) -> CGRect? {
-    let frames = items.compactMap { rowFrames[.task($0.persistentModelID)] }
-    guard let first = frames.first else { return nil }
-    let minY = frames.map(\.minY).min() ?? 0
-    let maxY = frames.map(\.maxY).max() ?? 0
-    return CGRect(x: first.minX, y: minY, width: first.width, height: maxY - minY)
-  }
-
-  /// Lignes qu'emporte le drag si on empoigne `task` : son bloc entier pour une en-tête, sinon elle
-  /// seule. Figé à l'empoignade dans `draggedGroup`.
+  /// Lignes qu'emporte le geste si on empoigne `task` : son bloc entier (lignes AFFICHÉES) pour une
+  /// en-tête, sinon elle seule. Aussi ce que déplacent, copient et dupliquent les actions d'en-tête.
   private func dragGroup(for task: TaskItem) -> [TaskItem] {
     guard task.isHeader else { return [task] }
     return blocks.first { $0.header?.persistentModelID == task.persistentModelID }?.items ?? [task]
   }
 
-  /// Hauteur « repliée » par le drag d'une en-tête : somme des hauteurs de ses tâches PLUS sa rangée
-  /// « Nouvelle tâche ». Pendant le transport, ces lignes s'estompent, le bloc se réduit à sa seule
-  /// en-tête, et les lignes du dessous remontent d'autant. `nil` hors drag d'en-tête.
-  private var blockDelta: CGFloat? {
-    guard let header = draggedGroup.first, header.isHeader,
-      let hf = rowFrames[.task(header.persistentModelID)],
-      let block = groupRect(draggedGroup)
-    else { return nil }
-    return block.height - hf.height + draggedFieldHeight
-  }
-
-  /// Tout ce que le glissement courant produit, en une seule passe. `nil` hors drag (ou tant que
-  /// les positions ne sont pas mesurées).
-  ///
-  /// DEUX espaces d'index, et c'est délibéré :
-  ///
-  /// - `rows` — les lignes PHYSIQUES (tâches, en-têtes ET champs « Nouvelle tâche ») : c'est là que
-  ///   se calculent les décalages. Un champ y participe comme n'importe quelle autre ligne, sans
-  ///   traitement séparé — c'est cette uniformité, et pas une astuce d'animation, qui lui donne une
-  ///   continuité exacte au drop ;
-  /// - `tasks` — les seules TÂCHES : c'est là que s'ancre le trou d'insertion et que s'écrit
-  ///   l'ordre. Le trou doit se caler sous une tâche, jamais sous un champ (invisible pendant le
-  ///   transport, il le poserait un cran trop bas), et `sortIndex` ne numérote que des tâches.
-  ///
-  /// Un drag d'EN-TÊTE n'a qu'un espace : ses voisines se calculent en tâches seulement, les champs
-  /// des autres blocs restant simplement invisibles. Les deux mises en page sont alors la même.
-  private struct DragState {
-    let dragged: [TaskItem]
-    let others: [TaskItem]
-    let rows: ReorderLayout<RowKey>
-    let tasks: ReorderLayout<RowKey>
-  }
-
-  /// Ce que `dragState` lit et qui ne bouge pas d'un geste (cf. `dragSequences`).
-  private struct DragSequences {
-    let ordered: [TaskItem]
-    let physical: [RowKey]
-    let blocks: [TaskBlock]
-  }
-
-  private func dragState(_ translation: CGSize) -> DragState? {
-    guard draggingID != nil, let first = draggedGroup.first,
-      let sequences = dragSequences,
-      let dragFrame = rowFrames[.task(first.persistentModelID)],
-      let groupFrame = groupRect(draggedGroup)
-    else { return nil }
-    let ordered = sequences.ordered
-    let draggedIDs = Set(draggedGroup.map(\.persistentModelID))
-    let others = ordered.filter { !draggedIDs.contains($0.persistentModelID) }
-    guard
-      let origin = ordered.firstIndex(where: { $0.persistentModelID == first.persistentModelID })
-    else { return nil }
-    let otherKeys = others.map { RowKey.task($0.persistentModelID) }
-    // Ce qui VOYAGE : l'en-tête seule pour un bloc, la ligne pour une tâche. Dans les deux cas la
-    // première ligne du groupe — d'où une seule expression, sans branche.
-    let unit = dragFrame.height
-
-    if first.isHeader {
-      let collapse = blockDelta ?? 0
-      let insert = headerInsert(
-        center: dragFrame.midY + translation.height, others: others, collapse: collapse,
-        origin: origin, blocks: sequences.blocks)
-      let layout = ReorderLayout(
-        others: otherKeys, origin: origin, insert: insert, unit: unit, collapse: collapse)
-      return DragState(dragged: draggedGroup, others: others, rows: layout, tasks: layout)
+  /// Une image du glissement. L'empoignade (premier appel) arme le moteur avec tout ce qui ne bouge
+  /// pas d'un geste — séquences, visée d'un bloc, trou d'une en-tête — sous `taskLift` : soulevé,
+  /// repli et effacement des champs partent ensemble. Les images suivantes ne font que suivre.
+  private func drag(_ task: TaskItem, by translation: CGSize, grabbedAt start: CGPoint) {
+    // Replier AVANT d'armer, et renoncer à cette image : cf. `TaskDragCollapse`. Testé AVANT de
+    // muter : réécrire le `@State` à chaque image invaliderait la page.
+    if dragCollapse.shouldCollapse(task, translation: translation) {
+      _ = dragCollapse.collapseIfNeeded(task, translation: translation)
+      return
     }
-
-    // Tâche : visée ligne à ligne, sur la séquence de repos COMPLÈTE — la tâche tirée y comprise,
-    // dont le créneau sert de pivot (cf. `ReorderTarget.byBoundary`).
-    let tasks = ReorderLayout(
-      others: otherKeys, origin: origin,
-      insert: ReorderTarget.byBoundary(
-        center: groupFrame.midY + translation.height,
-        centers: ordered.map { rowFrames[.task($0.persistentModelID)]?.midY }),
-      unit: unit)
-
-    // Le même dépôt, retraduit dans l'espace des lignes physiques : la tâche devant laquelle on se
-    // pose y a simplement un autre rang, les champs comptant eux aussi.
-    let allRows = sequences.physical
-    let draggedKey = RowKey.task(first.persistentModelID)
-    guard let rowOrigin = allRows.firstIndex(of: draggedKey) else { return nil }
-    let rowOthers = allRows.filter { $0 != draggedKey }
-    let rowInsert =
-      tasks.insert < otherKeys.count
-      ? (rowOthers.firstIndex(of: otherKeys[tasks.insert]) ?? rowOthers.count)
-      : rowOthers.count
-    let rows = ReorderLayout(
-      others: rowOthers, origin: rowOrigin, insert: rowInsert, unit: unit)
-    return DragState(dragged: draggedGroup, others: others, rows: rows, tasks: tasks)
-  }
-
-  /// Insertion d'une EN-TÊTE : au DÉBUT d'un autre bloc, jamais au milieu — même politique que le
-  /// drag d'un projet dans la sidebar, d'où `ReorderTarget.byBlockStart` partagé avec elle. Ce qui
-  /// reste ici est l'énumération des blocs, propre à cette page.
-  private func headerInsert(
-    center: CGFloat, others: [TaskItem], collapse: CGFloat, origin: Int, blocks: [TaskBlock]
-  ) -> Int {
-    guard let first = draggedGroup.first,
-      let dragged = blocks.firstIndex(where: {
-        $0.header?.persistentModelID == first.persistentModelID
-      })
-    else { return others.count }
-
-    var candidates: [(insert: Int, center: CGFloat)] = []
-    for (index, block) in blocks.enumerated() where index != dragged {
-      guard let rect = groupRect(block.items) else { continue }
-      // Rang dans `others`, et PAS un cumul de lignes visibles : `blocks` a écarté les tâches
-      // archivées alors qu'`others` les garde, et additionner les rangées affichées donnait un
-      // index trop petit d'autant de tâches cochées — l'en-tête se posait trop haut.
-      let insert =
-        others.firstIndex { $0.persistentModelID == block.items.first?.persistentModelID }
-        ?? others.count
-      // Un bloc entier est soit tout au-dessus, soit tout au-dessous du bloc tiré : celui du
-      // dessous a déjà remonté du repli.
-      candidates.append((insert: insert, center: rect.midY - (index > dragged ? collapse : 0)))
+    if !reorder.isDragging {
+      let blocks = self.blocks
+      let group = dragGroup(for: task)
+      // TOUTES les tâches, archivées comprises (sans cadre, donc sans centre) : l'ordre écrit au
+      // lâcher doit les garder à leur rang.
+      let ordered = list.orderedTasks
+      var targeting: TaskPageReorder.BlockTargeting?
+      var hole = TaskPageReorder.HoleInset()
+      if task.isHeader,
+        let index = blocks.firstIndex(where: {
+          $0.header?.persistentModelID == task.persistentModelID
+        })
+      {
+        let carried = Set(group.map(\.persistentModelID))
+        targeting = .make(
+          blocks: blocks.map { $0.items.map(\.persistentModelID) }, dragged: index,
+          others: ordered.map(\.persistentModelID).filter { !carried.contains($0) },
+          frames: reorder.frames,
+          fieldHeight: reorder.frames[.field(blocks[index].id)]?.height ?? 0)
+        hole = .init(top: HeaderRow.topInset, bottom: HeaderRow.bottomInset)
+      }
+      withAnimation(taskLift) {
+        reorder.begin(
+          group, in: ordered, physical: physicalRows(of: blocks), blocks: targeting, hole: hole,
+          grabbedAt: start)
+      }
     }
-    return ReorderTarget.byBlockStart(center: center, blocks: candidates, fallback: others.count)
+    reorder.drag(translation)
+    // Cadre de repos gelé dès l'empoignade : posé une fois, il vaut pour tout le geste.
+    filing.arm(grabbedAt: start, restingFrame: reorder.frames[.task(task.persistentModelID)])
   }
 
-  /// Rectangle du trou d'insertion, dans l'espace de la liste.
-  ///
-  /// `ReorderLayout` en donne le haut ; ce qui s'ajoute ici est purement visuel. La hauteur de
-  /// RANGÉE (`unit`) reste celle dont les voisines s'écartent, mais le rectangle DESSINÉ se ramène
-  /// à la pilule : une en-tête porte ses marges HORS de son fond, un trou à la hauteur de la rangée
-  /// serait visiblement plus grand que ce qu'on transporte. Une tâche a ses marges dedans, l'inset
-  /// vaut donc 0 et l'expression retombe sur le cas simple.
-  ///
-  /// Le retrait HORIZONTAL est dans `taskReorderPlaceholder`, partagé par les deux moteurs : tâche
-  /// comme en-tête, la pilule part de la même colonne.
-  private func dragPlaceholderRect(_ state: DragState) -> CGRect? {
-    guard let first = state.dragged.first,
-      let dragFrame = rowFrames[.task(first.persistentModelID)],
-      let top = state.tasks.placeholderTop(frames: rowFrames, draggedTop: dragFrame.minY)
-    else { return nil }
-    let inset =
-      first.isHeader
-      ? (top: HeaderRow.topInset, bottom: HeaderRow.bottomInset)
-      : (top: CGFloat(0), bottom: CGFloat(0))
-    return CGRect(
-      x: dragFrame.minX, y: top + inset.top,
-      width: dragFrame.width, height: state.tasks.unit - inset.top - inset.bottom)
-  }
-
-  /// Ancre du soulevé (agrandissement) : la position relative du point empoigné dans la ligne
-  /// tirée. Scaler autour de CE point le laisse fixe sous le curseur ; `.center` par défaut le
-  /// ferait dériver d'autant que le curseur est loin du milieu d'une ligne large.
-  private var dragAnchor: UnitPoint {
-    guard let draggingID, let f = rowFrames[.task(draggingID)], f.width > 0, f.height > 0
-    else { return .center }
-    return UnitPoint(x: (dragStart.x - f.minX) / f.width, y: (dragStart.y - f.minY) / f.height)
-  }
-
-  /// UN SEUL geste pour sélection (mouseDown), édition ET réordonnancement (glisser).
-  /// `minimumDistance: 0` pour capter le mouseDown ; le réordonnancement ne démarre qu'au-delà d'un
-  /// seuil. Fusionner tout dans un même geste évite qu'un geste séparé ne « vole » le drag.
-  ///
-  /// Tâche comme en-tête : clic → sélection (surbrillance) ; clic sur une ligne DÉJÀ
-  /// sélectionnée → édition (renommage façon Finder). Les enfants (case, menu •••) gardent leurs
-  /// propres clics.
-  private func dragGesture(for task: TaskItem) -> some Gesture {
-    DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.dragSpace))
-      .onChanged { value in
-        // Premier onChanged de l'appui = mouseDown : sélection immédiate (le fondu démarre ici).
-        if pressID != task.persistentModelID {
-          pressID = task.persistentModelID
-          pressWasSelected = focus.isSelected(task)
-          if !focus.isEditing(task) && !focus.isSelected(task) {
-            select(task)
-          }
-        }
-        // Empoignade au-delà du seuil : pas de drag d'une carte/en-tête ouverte en édition.
-        if draggingID == nil {
-          guard !focus.isEditing(task) else { return }
-          // Repli des sous-tâches à MI-CHEMIN du seuil d'empoignade — `rowFrames` se fige avec
-          // `draggingID`, cf. `TaskDragCollapse` pour ce que ce demi-pas garantit.
-          // Testé AVANT de muter, comme « Aujourd'hui » et « Tâches » : réécrire le `@State` à
-          // chaque image avant le seuil invaliderait la page.
-          if dragCollapse.shouldCollapse(task, translation: value.translation) {
-            _ = dragCollapse.collapseIfNeeded(task, translation: value.translation)
-            return
-          }
-          guard abs(value.translation.height) > 6 || abs(value.translation.width) > 6 else {
-            return
-          }
-          focus.select(task)
-          draggingID = task.persistentModelID
-          draggedGroup = dragGroup(for: task)
-          // Figées ICI, et pour tout le geste (cf. `dragSequences`).
-          dragSequences = DragSequences(
-            ordered: list.orderedTasks, physical: physicalRows, blocks: blocks)
-          // Hauteur de la rangée « Nouvelle tâche » du bloc tiré, pour un repli sans trou résiduel.
-          draggedFieldHeight =
-            blocks.first { $0.header?.persistentModelID == task.persistentModelID }
-            .flatMap { rowFrames[.field($0.id)]?.height } ?? 0
-          dragStart = value.startLocation
-          // Cadre de repos gelé dès l'empoignade (même garde que `rowFrames` ci-dessus) : posé une
-          // fois, il vaut pour tout le geste — cf. `SidebarDrop.grabOffsetX`.
-          filing.arm(grabbedAt: dragStart, restingFrame: rowFrames[.task(task.persistentModelID)])
-        }
-        guard draggingID == task.persistentModelID else { return }
-        // Le plan de l'image se calcule ICI, une fois, et part dans `motion` : c'est ce qui évite
-        // de le recalculer dans le corps de la page — donc de le rejouer en entier (cf.
-        // `ListDragMotion`).
-        let state = dragState(value.translation)
-        motion.update(
-          translation: value.translation,
-          offsets: state?.rows.offsets() ?? [:],
-          placeholder: state.flatMap(dragPlaceholderRect))
-      }
-      .onEnded { value in
-        defer { pressID = nil }
-        if draggingID == task.persistentModelID {
-          endDrag()
-          return
-        }
-        // Aucun glissement armé : rien n'atterrit, les sous-tâches se rouvrent tout de suite.
-        reopenAfterDrag($dragCollapse)
-        let moved = abs(value.translation.width) > 4 || abs(value.translation.height) > 4
-        guard !moved, !focus.isEditing(task) else { return }
-        if pressWasSelected {
-          beginEditing(task)
-        }
-      }
-  }
-
-  /// Écrit l'ordre atteint dans les `sortIndex` et retombe les décalages à 0. Comme les lignes
-  /// (ET les champs « Nouvelle tâche », cf. `dragState`) sont déjà visuellement à leur cible, la
-  /// bascule ordre↔offset ne produit aucun saut — révélation immédiate, sans exception.
-  private func endDrag() {
-    // `dragState` lit `draggingID`/`draggedGroup` : on capture le plan AVANT de désarmer.
-    let state = dragState(motion.translation)
-    // La cible de la barre latérale se lit de même — avant, et sans condition : `drop` désarme
-    // aussi le geste côté sidebar. Rien à tester sur l'en-tête ici : elle ne publie pas de cadre
-    // en vol (cf. `publishTaskDrag` sur la rangée), donc rien ne peut être survolé quand on la tire.
-    let filed = filing.drop(in: allLists, context: modelContext)
-    let grabbed = draggedGroup.first
-    withAnimation(.snappy(duration: 0.22)) {
-      // Un rangement l'emporte sur le rang : la tâche quitte la page, écrire aussi sa place dedans
-      // ne voudrait rien dire (même règle que `dropTaskDrag`, pour les pages qui, elles, partagent
-      // le moteur du socle).
-      if let filed, let grabbed {
-        grabbed.file(to: filed, in: modelContext)
-      } else if let state {
-        TodoList.renumber(state.tasks.reordered(state.dragged, among: state.others))
-      }
-      draggingID = nil
-      motion.clear()
-      draggedGroup = []
-      dragSequences = nil
-      // Dans la MÊME transaction : cf. `TaskDragCollapse.reset`.
-      dragCollapse.reset()
+  /// Relâchement : la mécanique (plan lu avant de désarmer, une seule transaction sur `taskDrop`)
+  /// est dans `dropTaskDrag` ; ici, seulement ce que cette page écrit — le rang.
+  private func dropDraggedTask() {
+    guard reorder.draggedTask != nil else { return reopenAfterDrag($dragCollapse) }
+    dropTaskDrag(
+      reorder, onto: filing, lists: allLists, in: modelContext, collapse: $dragCollapse
+    ) { ordered in
+      TodoList.renumber(ordered)
+      modelContext.saveWhenSettled()
     }
-    try? modelContext.save()
   }
 
   /// Rangée de création à la fin d'un bloc. Entrée crée la tâche dans CE bloc et garde le focus :
@@ -1434,34 +1105,22 @@ struct ListPageView: View {
       modelContext.insertAndSave(task)
       return task
     }
-    let id = task.persistentModelID
-    DispatchQueue.main.async {
-      withAnimation(taskFlow) { focus.edit(id: id) }
-    }
+    editOnNextTick(task.persistentModelID, focus: $focus)
   }
 
   // MARK: Actions de liste
 
   private func completeAllTasks() {
-    let toggled = list.countableTasks.filter { !$0.isCompleted }
-    for task in toggled { task.toggleCompletion() }
-    try? modelContext.save()
-    for task in toggled {
-      Task { await remindersService.pushCompletion(for: task) }
-    }
+    TaskCompletion.set(
+      list.countableTasks, completed: true, placement: .inPlace, in: modelContext,
+      push: remindersService.pushCompletion)
     // Même sort qu'une case cochée à la main : sans ça, « Terminer la liste » laisserait tout
     // affiché jusqu'au prochain redessin en mode « après 1,5 s ».
     scheduleArchiveRefresh()
   }
 
   private func duplicateList() {
-    let copy = TodoList(title: list.title + " copie", notes: list.notes, project: list.project)
-    copy.sortIndex = list.sortIndex + 1
-    modelContext.insert(copy)
-    // `TaskItem.copy(into:)` recopie tout, `sortIndex` compris : la liste dupliquée garde son ordre.
-    for task in list.orderedTasks {
-      modelContext.insert(task.copy(into: copy))
-    }
+    let copy = list.duplicate(in: modelContext)
     try? modelContext.save()
     selection = .list(copy)
   }
@@ -1483,63 +1142,23 @@ struct ListPageView: View {
     // Comme les autres pages : la tâche quitte celle-ci, sélection/édition ne doivent plus la viser.
     focus.forget(task)
     task.file(to: target, in: modelContext)
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
   /// Déplace une en-tête ET son bloc (les tâches rattachées) vers une autre liste, à la fin,
   /// dans le même ordre. Une en-tête déplacée seule laisserait ses tâches orphelines — le bloc
   /// voyage donc comme dans le drag de réordonnancement (cf. `dragGroup`).
   private func moveHeader(_ header: TaskItem, to target: TodoList) {
-    let block = dragGroup(for: header)  // [en-tête, tâches rattachées…], dans l'ordre visuel
-    var next = (target.tasks.map(\.sortIndex).max() ?? -1) + 1
-    for item in block {
-      item.list = target
-      item.sortIndex = next
-      next += 1
-    }
+    let block = dragGroup(for: header)
+    TodoList.move(block, to: target)
     // Le bloc quitte la liste affichée : purge sélection/édition qui pointeraient dedans.
     for item in block { focus.forget(item) }
-    try? modelContext.save()
+    modelContext.saveWhenSettled()
   }
 
-  /// Duplique une en-tête ET son bloc (les tâches rattachées) juste après l'original. La copie de
-  /// l'en-tête reçoit " copie" au titre et une couleur différente de l'original (cycle à travers
-  /// la palette).
   private func duplicateHeader(_ header: TaskItem) {
-    let block = dragGroup(for: header)
-    guard let first = block.first, let last = block.last else { return }
-
-    let headerCopy = first.copy(into: list)
-    headerCopy.title += " copie"
-
-    // Une couleur différente de l'original : deux en-têtes identiques côte à côte se
-    // distingueraient mal au premier coup d'œil.
-    let colors = PaletteColor.allCases
-    if let currentColor = first.headerColor, let currentIndex = colors.firstIndex(of: currentColor)
-    {
-      headerCopy.headerColor = colors[(currentIndex + 1) % colors.count]
-    } else {
-      headerCopy.headerColor = colors.first
-    }
-
-    // Insère le bloc copié juste APRÈS la fin du bloc d'origine (dernière tâche rattachée,
-    // ou l'en-tête elle-même si elle n'en a aucune) — jamais après l'en-tête seule, sinon les
-    // tâches d'origine (sortIndex > en-tête) se retrouvent décalées SOUS la copie au lieu de
-    // rester attachées à leur en-tête.
-    var next = last.sortIndex + 1
-    for item in list.tasks where item.sortIndex >= next { item.sortIndex += block.count }
-
-    headerCopy.sortIndex = next
-    next += 1
-    modelContext.insert(headerCopy)
-
-    for task in block.dropFirst() {
-      let taskCopy = task.copy(into: list)
-      taskCopy.sortIndex = next
-      modelContext.insert(taskCopy)
-      next += 1
-    }
-
+    list.duplicate(block: dragGroup(for: header), in: modelContext)
+    // Synchrone : des insertions, dont la vue va lire les identifiants (cf. `ModelContext+Edits`).
     try? modelContext.save()
   }
 
@@ -1573,10 +1192,7 @@ struct ListPageView: View {
     // Une en-tête ne s'édite plus qu'au double-clic : une en-tête fraîchement créée serait donc
     // vide et en lecture. On ouvre son édition au tour de boucle suivant (la ligne existe alors,
     // `onChange(of: isEditing)` peut y poser le focus).
-    let id = header.persistentModelID
-    DispatchQueue.main.async {
-      withAnimation(taskFlow) { focus.edit(id: id) }
-    }
+    editOnNextTick(header.persistentModelID, focus: $focus)
   }
 
   /// Une couleur pas déjà portée par une en-tête de CETTE liste, pour que les en-têtes se
@@ -1680,19 +1296,6 @@ private struct TaskBlock: Identifiable {
   var items: [TaskItem] { (header.map { [$0] } ?? []) + tasks }
 }
 
-/// Position de repos de chaque ligne physique — tâche/en-tête RÉELLE ou champ « Nouvelle tâche »
-/// VIRTUEL, cf. `ListPageView.RowKey` — dans le même espace de coordonnées. Une seule clé pour les
-/// deux : un champ participe au MÊME calcul de décalage qu'une tâche (cf. `dragState`), jamais un
-/// cas séparé à maintenir à la main.
-private struct RowFrameKey: PreferenceKey {
-  static let defaultValue: [ListPageView.RowKey: CGRect] = [:]
-  static func reduce(
-    value: inout [ListPageView.RowKey: CGRect], nextValue: () -> [ListPageView.RowKey: CGRect]
-  ) {
-    value.merge(nextValue(), uniquingKeysWith: { $1 })
-  }
-}
-
 @MainActor
 
 /// Pastille d'un jeton : même gabarit pour le quand d'une ligne au repos (`dateTag`) et pour les
@@ -1746,33 +1349,14 @@ struct DraftTokens {
   var target: String?
 }
 
-/// Le décalage d'une ligne de la page d'une liste, lu DANS le modificateur.
-///
-/// La différence avec un `.offset(…)` écrit dans le corps de la page est tout le sujet : ici
-/// `content` est un jeton opaque, donc `TaskRow.body` n'est pas rejoué quand le décalage change
-/// (cf. `ListDragMotion`, et l'en-tête de `TaskPageReorder` pour la mesure).
-private struct ListRowDragOffset: ViewModifier {
-  let motion: ListDragMotion
-  let key: TaskRowKey
-  /// La ligne fait partie du groupe tiré : elle colle au curseur, sans animation — une ligne qui
-  /// le « rattrape » avec 0,22 s de retard donne l'impression que le geste patine.
-  let lifted: Bool
+/// Masque son contenu le temps d'un glissement, SANS le retirer de l'arbre. Le booléen se lit dans
+/// le modificateur : lu dans le corps de la page, il l'abonnerait au moteur (cf. `TaskPageReorder`).
+private struct HiddenWhileDragging: ViewModifier {
+  let reorder: TaskPageReorder
 
   func body(content: Content) -> some View {
-    let offset = motion.offset(of: key, lifted: lifted)
-    return
-      content
-      .offset(offset)
-      .animation(lifted ? nil : .snappy(duration: 0.22), value: offset)
-  }
-}
-
-/// Le trou d'insertion de la page d'une liste. Même règle que `ListRowDragOffset` : le rectangle
-/// se lit ici, pas dans le corps de la page. Le DESSIN, lui, reste celui du moteur partagé.
-private struct ListReorderPlaceholder: ViewModifier {
-  let motion: ListDragMotion
-
-  func body(content: Content) -> some View {
-    content.taskReorderPlaceholder(motion.placeholder)
+    content
+      .opacity(reorder.isDragging ? 0 : 1)
+      .allowsHitTesting(!reorder.isDragging)
   }
 }

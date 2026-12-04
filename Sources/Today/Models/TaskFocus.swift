@@ -26,8 +26,23 @@ import SwiftData
 struct TaskFocus: Equatable {
   private(set) var selected: PersistentIdentifier?
   private(set) var editing: PersistentIdentifier?
+  /// Une édition DEMANDÉE pour une ligne qui n'est pas encore rendue (créée à l'instant) : elle
+  /// s'ouvre au tour de boucle suivant, SEULEMENT si rien n'a changé le focus entre-temps. Trois
+  /// `DispatchQueue.main.async { focus.edit(id:) }` non gardés rouvraient sinon une carte après un
+  /// clic ailleurs ou un second ⌘N (cf. `editOnNextTick`).
+  private(set) var pendingEdit: PersistentIdentifier?
 
   init() {}
+
+  mutating func requestEdit(id: PersistentIdentifier) { pendingEdit = id }
+
+  /// Rend `false` si la demande a été dépassée (autre demande, sélection, fermeture).
+  @discardableResult
+  mutating func applyPendingEdit(id: PersistentIdentifier) -> Bool {
+    guard pendingEdit == id else { return false }
+    edit(id: id)
+    return true
+  }
 
   /// Rien de désigné. La garde de `dismiss` — et ce que les pages testent avant d'ouvrir une
   /// transaction pour rien.
@@ -43,6 +58,7 @@ struct TaskFocus: Equatable {
   /// Clic sur une ligne : elle devient la sélection, et toute édition en cours se referme.
   /// Courbe attendue : `taskSelectFade` — la surbrillance doit apparaître tout de suite.
   mutating func select(_ task: TaskItem) {
+    pendingEdit = nil
     editing = nil
     selected = task.persistentModelID
   }
@@ -54,6 +70,7 @@ struct TaskFocus: Equatable {
   /// La même chose, par identité : une ligne qu'on vient de créer n'est rendue qu'au tour de boucle
   /// suivant, et c'est son identifiant — pas son instance — qu'on a mis de côté en attendant.
   mutating func edit(id: PersistentIdentifier) {
+    pendingEdit = nil
     selected = id
     editing = id
   }
@@ -82,6 +99,7 @@ struct TaskFocus: Equatable {
   /// démission de premier répondeur ENTRE le mouseDown et le mouseUp du contrôle visé, lequel
   /// perdait le suivi de son propre clic — il fallait cliquer deux fois.
   mutating func dismiss() {
+    pendingEdit = nil
     editing = nil
     selected = nil
   }
@@ -89,6 +107,7 @@ struct TaskFocus: Equatable {
   /// La ligne quitte la page : supprimée, ou déplacée vers une autre liste. Le focus cesse de la
   /// désigner, sans toucher à une éventuelle autre ligne désignée.
   mutating func forget(_ task: TaskItem) {
+    if pendingEdit == task.persistentModelID { pendingEdit = nil }
     if selected == task.persistentModelID { selected = nil }
     if editing == task.persistentModelID { editing = nil }
   }
